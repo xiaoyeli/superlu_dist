@@ -26,6 +26,24 @@ at the top-level directory.
 
 
 
+/* pdgssvx3d gathers B onto the 2D grids and scatters X back (dGatherNRformat_loc3d_allgrid, dScatter_B3d) with
+   counts and offsets that are computed only when a matrix is factored from scratch (Fact = DOFACT), for the nrhs
+   of that call, and reused afterwards. Resize them for nrhs before a call that reuses them (Fact = FACTORED or
+   SamePattern_SameRowPerm); otherwise only the first nrhs of the factorization call are solved. */
+static void pdbridge_set_nrhs3d(slu_handle* slu_obj, int nrhs)
+{
+    NRformat_loc3d *A3d = (slu_obj->SOLVEstruct).A3d;
+    int npdep = (slu_obj->grid3d).npdep;
+    int nrhs1 = (nrhs > 0) ? nrhs : 1;
+    for (int i = 0; i < npdep; ++i) {
+        A3d->b_counts_int[i] = nrhs1 * A3d->row_counts_int[i];
+        A3d->b_disp[i] = nrhs1 * A3d->row_disp[i];
+    }
+    A3d->b_disp[npdep] = nrhs1 * A3d->row_disp[npdep];
+}
+
+
+
 void pdbridge_init (int algo3d, int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr , double *nzval, void ** pyobj, int argc, char *argv[])
 {
     if(algo3d==1){
@@ -81,11 +99,23 @@ void pdbridge_logdet(void ** pyobj, int * sign, double * logdet)
 }
 
 
+void pdbridge_refactor(void ** pyobj, int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr , double *nzval)
+{
+    slu_handle* slu_obj = (slu_handle*)(*pyobj);
+    if((slu_obj->options).Algo3d == YES){
+        pdbridge_refactor3d(pyobj, m, n, nnz, rowind, colptr, nzval);
+    }else{
+        pdbridge_refactor2d(pyobj, m, n, nnz, rowind, colptr, nzval);
+    }
+}
+
+
 
 
 void pdbridge_init2d(int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr , double *nzval, void ** pyobj, int argc, char *argv[])
 {
-    slu_handle* slu_obj = (slu_handle*)malloc(sizeof(slu_handle));
+    slu_handle* slu_obj = (slu_handle*)calloc(1, sizeof(slu_handle)); /* zeroed: no field starts as garbage */
+    slu_obj->nrhs_solve = 0;
     double   *berr;
     double   *b, *xtrue;
     int    m1, n1;
@@ -336,7 +366,8 @@ out:
 
 void pdbridge_init3d (int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr , double *nzval, void ** pyobj, int argc, char *argv[])
 {
-    slu_handle* slu_obj = (slu_handle*)malloc(sizeof(slu_handle));
+    slu_handle* slu_obj = (slu_handle*)calloc(1, sizeof(slu_handle)); /* zeroed: no field starts as garbage */
+    slu_obj->nrhs_solve = 0;
     double *berr;
     double *b, *xtrue;
     int_t m1, n1;
@@ -509,6 +540,7 @@ void pdbridge_init3d (int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr 
        INITIALIZE THE SUPERLU PROCESS GRID.
        ------------------------------------------------------------ */
     superlu_gridinit3d (MPI_COMM_WORLD, nprow, npcol, npdep, &(slu_obj->grid3d));
+    iam = (slu_obj->grid3d).iam; /* the rank in the 3D grid, only known after superlu_gridinit3d */
 
 
 #if ( DEBUGlevel>=1 )
@@ -679,9 +711,16 @@ void pdbridge_factor2d(void ** pyobj)
     if ( !(berr = doubleMalloc_dist(nrhs)) )
 	ABORT("Malloc fails for berr[].");
 
+    /* pdgssvx keeps the solve structures when refactoring with Fact = SamePattern_SameRowPerm;
+       redo them if they were set up for another number of right-hand sides than the dummy solve below */
+    if ( (slu_obj->options).SolveInitialized == YES && nrhs != slu_obj->nrhs_solve ) {
+        dSolveFinalize(&(slu_obj->options), &(slu_obj->SOLVEstruct));
+    }
+
     /* Call the linear equation solver. */
     pdgssvx(&(slu_obj->options), &(slu_obj->A), &(slu_obj->ScalePermstruct), b, ldb, nrhs, &(slu_obj->grid),
 	    &(slu_obj->LUstruct), &(slu_obj->SOLVEstruct), berr, &(slu_obj->stat), &info);
+    slu_obj->nrhs_solve = nrhs;
 
 
     PStatPrint(&(slu_obj->options), &(slu_obj->stat), &(slu_obj->grid));        /* Print the statistics. */
@@ -706,6 +745,31 @@ out:
 
     *pyobj = (void*)slu_obj;
 
+}
+
+
+
+
+/* Factor a matrix with the same sparsity pattern as the one factored last (rowind and colptr are the
+   same, only nzval differs). The row and column permutations, the scaling factors, the symbolic
+   factorization and the L and U data structures are reused (Fact = SamePattern_SameRowPerm). */
+void pdbridge_refactor2d(void ** pyobj, int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr , double *nzval)
+{
+    slu_handle* slu_obj = (slu_handle*)(*pyobj);
+    int iam = (slu_obj->grid).iam;
+
+    /* Bail out if I do not belong in the grid. */
+    if ( (iam >= (slu_obj->grid).nprow * (slu_obj->grid).npcol) || (iam == -1) ) goto out;
+
+    /* pdgssvx has scaled and permuted the local A in place, so recreate it from the new values */
+    Destroy_CompRowLoc_Matrix_dist(&(slu_obj->A));
+    dcreate_matrix_from_csc(&(slu_obj->A), m, n, nnz, rowind, colptr, nzval, &(slu_obj->grid));
+
+    (slu_obj->options).Fact = SamePattern_SameRowPerm;
+    pdbridge_factor2d(pyobj);
+
+out:
+    *pyobj = (void*)slu_obj;
 }
 
 
@@ -749,6 +813,7 @@ void pdbridge_factor3d (void ** pyobj)
     /* Compute the number of rows to be distributed to local process */
     m_loc = m / ((slu_obj->grid3d).nprow * (slu_obj->grid3d).npcol* (slu_obj->grid3d).npdep);
     m_loc_fst = m_loc;
+    fst_row = iam * m_loc_fst; /* same row blocks as dcreate_matrix_from_csc3d */
     /* When m / procs is not an integer */
     if ((m_loc * (slu_obj->grid3d).nprow * (slu_obj->grid3d).npcol* (slu_obj->grid3d).npdep) != m)
     {
@@ -774,9 +839,17 @@ void pdbridge_factor3d (void ** pyobj)
     if ( !(berr = doubleMalloc_dist(nrhs)) )
 	ABORT("Malloc fails for berr[].");
 
+    /* pdgssvx3d keeps the solve structures when refactoring with Fact = SamePattern_SameRowPerm;
+       redo them if they were set up for another number of right-hand sides than the dummy solve below */
+    if ( (slu_obj->options).SolveInitialized == YES && nrhs != slu_obj->nrhs_solve ) {
+        dSolveFinalize(&(slu_obj->options), &(slu_obj->SOLVEstruct));
+    }
+    if ( (slu_obj->options).Fact != DOFACT ) pdbridge_set_nrhs3d(slu_obj, nrhs);
+
     /* Call the linear equation solver. */
     pdgssvx3d (&(slu_obj->options), &(slu_obj->A), &(slu_obj->ScalePermstruct), b, ldb, nrhs, &(slu_obj->grid3d),
                &(slu_obj->LUstruct), &(slu_obj->SOLVEstruct), berr, &(slu_obj->stat), &info);
+    slu_obj->nrhs_solve = nrhs;
 
 
     if ( (slu_obj->grid3d).zscp.Iam == 0 ) { // process layer 0
@@ -801,6 +874,31 @@ out:
     *pyobj = (void*)slu_obj;
 
 } /* end pdbridge_factor3d */
+
+
+
+/* Factor a matrix with the same sparsity pattern as the one factored last with the 3D algorithm (rowind and
+   colptr are the same, only nzval differs). The row and column permutations, the scaling factors, the symbolic
+   factorization, the 3D partition of the elimination tree and the L and U data structures are reused
+   (Fact = SamePattern_SameRowPerm). */
+void pdbridge_refactor3d(void ** pyobj, int_t m, int_t n, int_t nnz, int_t *rowind, int_t *colptr , double *nzval)
+{
+    slu_handle* slu_obj = (slu_handle*)(*pyobj);
+
+    /* Bail out if I do not belong in the grid. */
+    if ( (slu_obj->grid3d).iam == -1 ) goto out;
+
+    /* recreate the local part of A on the 3D grid from the new values; pdgssvx3d gathers it onto
+       the 2D grids again, where the old copy was scaled and permuted in place */
+    Destroy_CompRowLoc_Matrix_dist(&(slu_obj->A));
+    dcreate_matrix_from_csc3d(&(slu_obj->A), m, n, nnz, rowind, colptr, nzval, &(slu_obj->grid3d));
+
+    (slu_obj->options).Fact = SamePattern_SameRowPerm;
+    pdbridge_factor3d(pyobj);
+
+out:
+    *pyobj = (void*)slu_obj;
+}
 
 
 
@@ -908,6 +1006,13 @@ void pdbridge_solve2d(void ** pyobj, int nrhs, double   *b_global)
 
     if ( !(berr = doubleMalloc_dist(nrhs)) )
 	ABORT("Malloc fails for berr[].");
+
+    /* pdgssvx sets up the redistribution of B and X for the nrhs of the first solve after the
+       factorization (SolveInitialized); redo it when the number of right-hand sides changes */
+    if ( (slu_obj->options).SolveInitialized == YES && nrhs != slu_obj->nrhs_solve ) {
+        dSolveFinalize(&(slu_obj->options), &(slu_obj->SOLVEstruct));
+    }
+    slu_obj->nrhs_solve = nrhs;
 
     /* Call the linear equation solver. */
     pdgssvx(&(slu_obj->options), &(slu_obj->A), &(slu_obj->ScalePermstruct), b, ldb, nrhs, &(slu_obj->grid),
@@ -1033,6 +1138,7 @@ void pdbridge_solve3d (void ** pyobj, int nrhs, double   *b_global)
     /* Compute the number of rows to be distributed to local process */
     m_loc = m / ((slu_obj->grid3d).nprow * (slu_obj->grid3d).npcol* (slu_obj->grid3d).npdep);
     m_loc_fst = m_loc;
+    fst_row = iam * m_loc_fst; /* same row blocks as dcreate_matrix_from_csc3d */
     /* When m / procs is not an integer */
     if ((m_loc * (slu_obj->grid3d).nprow * (slu_obj->grid3d).npcol* (slu_obj->grid3d).npdep) != m)
     {
@@ -1095,6 +1201,14 @@ void pdbridge_solve3d (void ** pyobj, int nrhs, double   *b_global)
 	ABORT("Malloc fails for berr[].");
 
     /* Call the linear equation solver. */
+    /* pdgssvx sets up the redistribution of B and X for the nrhs of the first solve after the
+       factorization (SolveInitialized); redo it when the number of right-hand sides changes */
+    if ( (slu_obj->options).SolveInitialized == YES && nrhs != slu_obj->nrhs_solve ) {
+        dSolveFinalize(&(slu_obj->options), &(slu_obj->SOLVEstruct));
+    }
+    slu_obj->nrhs_solve = nrhs;
+    pdbridge_set_nrhs3d(slu_obj, nrhs);
+
     pdgssvx3d (&(slu_obj->options), &(slu_obj->A), &(slu_obj->ScalePermstruct), b, ldb, nrhs, &(slu_obj->grid3d),
                &(slu_obj->LUstruct), &(slu_obj->SOLVEstruct), berr, &(slu_obj->stat), &info);
 

@@ -26,6 +26,13 @@ def setup_pdbridge(sp, INT64):
             ctypes.c_int,
             ctypes.POINTER(ctypes.c_char_p)
         ]
+        sp.pdbridge_refactor.argtypes = [
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_double)
+        ]
     else:
         if int_t != 8:
             raise Exception("libsuperlu_dist_python has been compiled with 32-bit integers. Please recompile it with 64-bit integers or use INT64=0 in the python APIs.")
@@ -39,7 +46,15 @@ def setup_pdbridge(sp, INT64):
             ctypes.c_int,
             ctypes.POINTER(ctypes.c_char_p)
         ]
+        sp.pdbridge_refactor.argtypes = [
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.POINTER(ctypes.c_double)
+        ]
 
+    sp.pdbridge_refactor.restype = None
     sp.pdbridge_factor.restype = None
     sp.pdbridge_factor.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     sp.pdbridge_solve.restype = None
@@ -97,9 +112,39 @@ def wait_for_flag(expected_flag, control_file, poll_interval=0.001):
         
 
 ####################### initialization and factorization
+
+# (shape, indptr, indices, INT64, algo3d) of the matrix the workers factored last, None if there is no
+# factorization whose ordering and symbolic factorization can be reused
+_factored_pattern = None
+
+def _same_pattern(KV, INT64, algo3d):
+    if _factored_pattern is None:
+        return False
+    shape, indptr, indices, INT64_f, algo3d_f = _factored_pattern
+    return (KV.shape == shape and INT64 == INT64_f and algo3d == algo3d_f and KV.nnz == indices.shape[0]
+            and np.array_equal(KV.indptr, indptr) and np.array_equal(KV.indices, indices))
+
 def superlu_factor(KV, INT64=1, algo3d=0, verbosity=False):
+    global _factored_pattern
     start = time.time()
     CONTROL_FILE=os.getenv("CONTROL_FILE", "control.txt")
+    DATA_FILE=os.getenv("DATA_FILE", "data.bin")
+    KV = KV.tocsc()
+
+    # A matrix with the same sparsity pattern as the one factored last is factored reusing its row and column
+    # permutations, scaling, symbolic factorization and L/U structures (2D and 3D algorithms). Set
+    # SUPERLU_REUSE_PATTERN=0 to always factor from scratch.
+    reuse = os.getenv("SUPERLU_REUSE_PATTERN", "1") == "1"
+    if reuse and _same_pattern(KV, INT64, algo3d):
+        with open(DATA_FILE, "wb") as f:
+            pickle.dump(KV.data, f)
+        with open(CONTROL_FILE, "w") as f:
+            f.write("refactor")
+        wait_for_flag("done", CONTROL_FILE)
+        end = time.time()
+        if verbosity==True:
+            print(f"Time spent in pdbridge_refactor: {end - start} seconds")
+        return
 
     # The following if test makes sure superlu cleans up the factorization is there is one 
     if os.path.exists(CONTROL_FILE):
@@ -108,7 +153,6 @@ def superlu_factor(KV, INT64=1, algo3d=0, verbosity=False):
         if flag != "clean":
             superlu_freeLU(verbosity)
 
-    DATA_FILE=os.getenv("DATA_FILE", "data.bin")
     with open(DATA_FILE, "wb") as f:
         pickle.dump((KV,INT64,algo3d), f)
     with open(CONTROL_FILE, "w") as f:
@@ -125,6 +169,8 @@ def superlu_factor(KV, INT64=1, algo3d=0, verbosity=False):
     end = time.time()
     if verbosity==True:
         print(f"Time spent in pdbridge_factor: {end - start} seconds")
+    if reuse:
+        _factored_pattern = (KV.shape, KV.indptr.copy(), KV.indices.copy(), INT64, algo3d)
 
 
 ####################### solve 
@@ -167,6 +213,8 @@ def superlu_logdet(verbosity=False):
 
 ####################### free stuff
 def superlu_freeLU(verbosity=False):
+    global _factored_pattern
+    _factored_pattern = None
     start = time.time()
     CONTROL_FILE=os.getenv("CONTROL_FILE", "control.txt")
     with open(CONTROL_FILE, "w") as f:

@@ -36,7 +36,7 @@ while True:
             if os.path.exists(CONTROL_FILE):
                 with open(CONTROL_FILE, "r") as f:
                     flag = f.read().strip()
-                if flag == "init" or flag == "factor" or flag == "solve" or flag=="logdet" or flag=="free" or flag=="terminate":
+                if flag == "init" or flag == "factor" or flag == "refactor" or flag == "solve" or flag=="logdet" or flag=="free" or flag=="terminate":
                     break
             time.sleep(poll_interval)
     flag = comm.bcast(flag, root=0)
@@ -131,6 +131,29 @@ while True:
         sp.pdbridge_factor(
             ctypes.byref(pyobj),            # void **pyobj
         )
+    elif(flag=="refactor"):
+        ####################### factor new values with the sparsity pattern of the last init, reusing its
+        ####################### ordering and symbolic factorization. Only rank 0 reads the values, the
+        ####################### other ranks receive the matrix from it
+        if rank == 0:
+            with open(DATA_FILE, "rb") as f:
+                nzval = pickle.load(f)
+            nzval = np.ascontiguousarray(nzval, dtype=np.float64)
+            if nzval.shape[0] != nnz:
+                raise Exception("refactor: got %d values for a matrix pattern with %d nonzeros" % (nzval.shape[0], nnz))
+        if(INT64==0):
+            int_ptr = ctypes.POINTER(ctypes.c_int)
+        else:
+            int_ptr = ctypes.POINTER(ctypes.c_int64)
+        sp.pdbridge_refactor(
+            ctypes.byref(pyobj),            # void **pyobj
+            n,                              # int_t m
+            n,                              # int_t n
+            nnz,                            # int_t nnz
+            rowind.ctypes.data_as(int_ptr),  # int_t *rowind
+            colptr.ctypes.data_as(int_ptr),  # int_t *colptr
+            nzval.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),  # double *nzval
+        )
     elif(flag=="solve"):              
         ####################### solve 
         #####  read in the RHS by rank 0
@@ -139,7 +162,7 @@ while True:
         if rank == 0:
             with open(DATA_FILE, "rb") as f:
                 xb,nrhs = pickle.load(f)
-            xb = np.ascontiguousarray(xb, dtype=np.float64)            
+            xb = np.asfortranarray(xb, dtype=np.float64) # pdbridge_solve reads the nrhs columns of b column-major
 
         sp.pdbridge_solve(
             ctypes.byref(pyobj),            # void **pyobj
