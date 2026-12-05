@@ -12,7 +12,7 @@ at the top-level directory.
  * \brief Definitions which are precision-neutral
  *
  * <pre>
- * -- Distributed SuperLU routine (version 9.3.0) --
+ * -- Distributed SuperLU routine (version 9.4.0) --
  * Lawrence Berkeley National Lab, Univ. of California Berkeley.
  * November 1, 2007
  *
@@ -37,6 +37,7 @@ at the top-level directory.
  *     October 21, 2025    version 9.2.0
  *     December 9, 2025    version 9.2.1
  *     September 23, 2026  version 9.3.0
+ *     December 5, 2026    version 9.4.0
  * </pre>
  */
 
@@ -90,9 +91,9 @@ at the top-level directory.
  * Versions 4.x and earlier do not include a #define'd version numbers.
  */
 #define SUPERLU_DIST_MAJOR_VERSION     9
-#define SUPERLU_DIST_MINOR_VERSION     3
-#define SUPERLU_DIST_PATCH_VERSION     2
-#define SUPERLU_DIST_RELEASE_DATE      "October, 2026"
+#define SUPERLU_DIST_MINOR_VERSION     4
+#define SUPERLU_DIST_PATCH_VERSION     0
+#define SUPERLU_DIST_RELEASE_DATE      "December, 2026"
 
 #include "superlu_dist_config.h"
 
