@@ -3,6 +3,8 @@
 #include "superlu_ddefs.h"
 #include "superlu_zdefs.h"
 #include "superlu_sdefs.h"
+/* The single complex interface below is declared only when superlu_cdefs.h
+   has been included before this header (see SUPERLU_CDEFS_H). */
 
 // int_t pdgstrf3d_v100(superlu_dist_options_t *options, int m, int n, double anorm,
 //                      dtrf3Dpartition_t *trf3Dpartition, SCT_t *SCT,
@@ -33,10 +35,8 @@ extern "C"
 // typedef struct strf3Dpartition_t strf3Dpartition_t;
 // struct sLUstruct_t;
 // typedef struct sLUstruct_t sLUstruct_t;
-struct ctrf3Dpartition_t;
-typedef struct ctrf3Dpartition_t ctrf3Dpartition_t;
-struct cLUstruct_t;
-typedef struct cLUstruct_t cLUstruct_t;
+// ctrf3Dpartition_t and cLUstruct_t cannot be forward-declared here: they are
+// typedefs of unnamed structs in superlu_cdefs.h, so a second typedef clashes.
 // struct ztrf3Dpartition_t;
 // typedef struct ztrf3Dpartition_t ztrf3Dpartition_t;
 // struct zLUstruct_t;
@@ -65,21 +65,24 @@ typedef struct cLUstruct_t cLUstruct_t;
 
     extern int psgstrf3d_LUpackedInterface(sLUgpu_Handle LUHand);
 
-    // struct cLUstruct_v1;
-    // typedef struct cLUstruct_v1 *cLUgpu_Handle;
+#ifdef SUPERLU_CDEFS_H
+//  Define the single precision complex interface
+    struct cLUstruct_v1;
+    typedef struct cLUstruct_v1 *cLUgpu_Handle;
 
-    // extern cLUgpu_Handle cCreateLUgpuHandle(int_t nsupers, int_t ldt_, ctrf3Dpartition_t *trf3Dpartition,
-    //                                        cLUstruct_t *LUstruct, gridinfo3d_t *grid3d,
-    //                                        SCT_t *SCT_, superlu_dist_options_t *options_, SuperLUStat_t *stat,
-    //                                        float thresh_, int *info_);
+    extern cLUgpu_Handle cCreateLUgpuHandle(int_t nsupers, int_t ldt_, ctrf3Dpartition_t *trf3Dpartition,
+                                           cLUstruct_t *LUstruct, gridinfo3d_t *grid3d,
+                                           SCT_t *SCT_, superlu_dist_options_t *options_, SuperLUStat_t *stat,
+                                           float thresh_, int *info_);
 
-    // extern void cdestroyLUgpuHandle(cLUgpu_Handle LuH);
+    void cDestroyLUgpuHandle(cLUgpu_Handle LuH);
 
-    // extern int cgatherFactoredLU3Dto2D(cLUgpu_Handle LuH);
+    extern int cgatherFactoredLU3Dto2D(cLUgpu_Handle LuH);
 
-    // extern int ccopyLUGPU2Host(cLUgpu_Handle LuH, cLUstruct_t *LUstruct);
-
-    // extern int pcgstrf3d_LUpackedInterface(cLUgpu_Handle LUHand);
+    int cCopyLUGPU2Host(cLUgpu_Handle LuH, cLUstruct_t *LUstruct);
+    int pcgstrf3d_LUv1(cLUgpu_Handle LUHand);
+    extern int pcgstrf3d_LUpackedInterface(cLUgpu_Handle LUHand);
+#endif /* SUPERLU_CDEFS_H */
 
     struct zLUstruct_v1;
     typedef struct zLUstruct_v1 *zLUgpu_Handle;
@@ -228,6 +231,41 @@ struct dBatchFactorizeWorkspace;
     extern int zbatchDevResSolveSetup(zBatchFactorize_Handle ws, const int64_t *umap_host, int64_t ucnt);
     extern int zbatchDevResSolveReady(zBatchFactorize_Handle ws);
     extern int zbatchDevResSolveRefresh(zBatchFactorize_Handle ws, zLUstruct_t *LUstruct, int_t nsupers, int npcol, int mycol);
+
+#ifdef SUPERLU_CDEFS_H
+    // Single complex
+    typedef struct cBatchFactorizeWorkspace* cBatchFactorize_Handle;
+
+    extern int csparseTreeFactorBatchGPU(cBatchFactorize_Handle ws, sForest_t *sforest);
+
+    extern cBatchFactorize_Handle cgetBatchFactorizeWorkspace(
+        int_t nsupers, int_t ldt, ctrf3Dpartition_t *trf3Dpartition, cLUstruct_t *LUstruct, 
+        gridinfo3d_t *grid3d, superlu_dist_options_t *options, SuperLUStat_t *stat, int *info
+    );
+
+    extern void ccopyGPULUDataToHost(
+        cBatchFactorize_Handle ws, cLUstruct_t *LUstruct, gridinfo3d_t *grid3d,
+        SCT_t *SCT_, superlu_dist_options_t *options, SuperLUStat_t *stat
+    );
+
+    extern void cfreeBatchFactorizeWorkspace(cBatchFactorize_Handle ws);
+
+    /* Device-resident batch factorization (pattern-reuse steps keep the GPU
+       workspace and refill the device L/U directly from the values of A). */
+    extern cBatchFactorize_Handle cgetBatchFactorizeWorkspaceEx(
+        int_t nsupers, int_t ldt, ctrf3Dpartition_t *trf3Dpartition, cLUstruct_t *LUstruct,
+        gridinfo3d_t *grid3d, superlu_dist_options_t *options, SuperLUStat_t *stat, int *info,
+        int convertU
+    );
+    extern int cbatchDevResSetup(cBatchFactorize_Handle ws, cLUstruct_t *LUstruct,
+                                 complex *avals, int_t nnz, const int64_t *map_host);
+    extern int cbatchDevResRefill(cBatchFactorize_Handle ws, const complex *avals, int_t nnz);
+    extern void cbatchDevResFree(cBatchFactorize_Handle ws);
+    /* Stage 3: feed the GPU triangular solve from the device factors. */
+    extern int cbatchDevResSolveSetup(cBatchFactorize_Handle ws, const int64_t *umap_host, int64_t ucnt);
+    extern int cbatchDevResSolveReady(cBatchFactorize_Handle ws);
+    extern int cbatchDevResSolveRefresh(cBatchFactorize_Handle ws, cLUstruct_t *LUstruct, int_t nsupers, int npcol, int mycol);
+#endif /* SUPERLU_CDEFS_H */
 #ifdef __cplusplus
 }
 #endif
