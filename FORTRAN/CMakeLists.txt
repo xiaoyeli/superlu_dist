@@ -14,6 +14,9 @@ endif()
 if(enable_complex16)
   list(APPEND sources c2f_zcreate_matrix_x_b.c superlu_c2f_zwrap.c)
 endif()  
+if(enable_scomplex)
+  list(APPEND sources c2f_ccreate_matrix_x_b.c superlu_c2f_cwrap.c)
+endif()
 
 add_library(superlu_dist_fortran ${sources})
 if(BUILD_STATIC_LIBS)
@@ -118,6 +121,18 @@ if(enable_complex16)
   set_target_properties(f_pzdrive3d PROPERTIES LINKER_LANGUAGE Fortran)
 #  set_target_properties(f_pzdrive3d PROPERTIES LINKER_LANGUAGE CXX LINK_FLAGS "${MPI_Fortran_LINK_FLAGS}")
 endif() ## enable_complex16
+
+if(enable_scomplex)
+  set(F_CEXM f_pcdrive.F90)
+  add_executable(f_pcdrive ${F_CEXM})
+  target_link_libraries(f_pcdrive ${all_link_libs})
+  set_target_properties(f_pcdrive PROPERTIES LINKER_LANGUAGE Fortran)
+
+  set(F_CEXM3D f_pcdrive3d.F90)
+  add_executable(f_pcdrive3d ${F_CEXM3D})
+  target_link_libraries(f_pcdrive3d ${all_link_libs})
+  set_target_properties(f_pcdrive3d PROPERTIES LINKER_LANGUAGE Fortran)
+endif() ## enable_scomplex
 
 endif ()  ## enable_example
 

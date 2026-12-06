@@ -126,11 +126,15 @@ if(enable_complex16)
   add_superlu_dist_ci_driver(pztest_ci SLU_CI_COMPLEX16)
   list(APPEND CI_PRECISIONS z)
 endif()
+if(enable_scomplex)
+  add_superlu_dist_ci_driver(pctest_ci SLU_CI_SCOMPLEX)
+  list(APPEND CI_PRECISIONS c)
+endif()
 
 separate_arguments(CI_MPIEXEC_PREFLAGS UNIX_COMMAND "${MPIEXEC_PREFLAGS}")
 separate_arguments(CI_MPIEXEC_POSTFLAGS UNIX_COMMAND "${MPIEXEC_POSTFLAGS}")
 
-# add_superlu_dist_ci_test(<name> <precision s|d|z> <np> <driver args...>
+# add_superlu_dist_ci_test(<name> <precision s|d|z|c> <np> <driver args...>
 #                          [ENV <VAR=value>...] [LABELS <label>...] [XFAIL])
 #   ENV     environment of the run; on top of the defaults below, which pin
 #           the CPU code so that a GPU build does not silently offload
@@ -227,7 +231,9 @@ add_superlu_dist_ci_test(2d_big d 6 -r 3 -c 2 -f DFPRFD ${CI_DATA}/big.rua LABEL
 add_superlu_dist_ci_test(3d_big d 4 -r 1 -c 2 -d 2 -f DFPRF ${CI_DATA}/big.rua LABELS cpu 3d)
 add_superlu_dist_ci_test(2d_big s 4 -r 2 -c 2 -i 1 -f DF ${CI_DATA}/big.rua LABELS cpu 2d)
 add_superlu_dist_ci_test(2d_cg20 z 6 -r 3 -c 2 -f DFPRF ${CI_DATA}/cg20.cua LABELS cpu 2d)
+add_superlu_dist_ci_test(2d_cg20 c 6 -r 3 -c 2 -f DFPRF ${CI_DATA}/cg20.cua LABELS cpu 2d)
 add_superlu_dist_ci_test(3d_cg20 z 4 -r 1 -c 2 -d 2 -f DFPRF ${CI_DATA}/cg20.cua LABELS cpu 3d)
+add_superlu_dist_ci_test(3d_cg20 c 4 -r 1 -c 2 -d 2 -f DFPRF ${CI_DATA}/cg20.cua LABELS cpu 3d)
 
 # ---- column orderings: NATURAL, MMD_ATA, MMD_AT_PLUS_A, COLAMD,
 #      METIS_AT_PLUS_A, PARMETIS (skipped when the build lacks the package)
@@ -263,6 +269,8 @@ add_superlu_dist_ci_test(2d_parsymbfact d 4 -r 2 -c 2 -q 5 -P 1 -f DFPRF ${CI_G3
                          LABELS cpu 2d ordering)
 add_superlu_dist_ci_test(2d_parsymbfact z 4 -r 2 -c 2 -q 5 -P 1 -f DFPRF ${CI_DATA}/cg20.cua
                          LABELS cpu 2d ordering)
+add_superlu_dist_ci_test(2d_parsymbfact c 4 -r 2 -c 2 -q 5 -P 1 -f DFPRF ${CI_DATA}/cg20.cua
+                         LABELS cpu 2d ordering)
 # parallel symbolic factorization of a NATURAL ordering (no separator tree)
 add_superlu_dist_ci_test(2d_parsymbfact_natural d 6 -r 3 -c 2 -q 0 -P 1 -f DFPRF ${CI_G3}
                          LABELS cpu 2d ordering)
@@ -270,7 +278,7 @@ add_superlu_dist_ci_test(2d_parsymbfact_natural d 6 -r 3 -c 2 -q 0 -P 1 -f DFPRF
 # ---- row permutation (-k 1 scrambles the rows: only pivoting can solve it),
 #      no equilibration, refinement, DiagInv, GMRES, XY-major rank order
 add_superlu_dist_ci_test(2d_norowperm d 4 -r 2 -c 2 -p 0 -e 0 ${CI_G3} LABELS cpu 2d)
-foreach(p d z)
+foreach(p d z c)
   add_superlu_dist_ci_test(2d_mc64 ${p} 4 -r 2 -c 2 -p 1 -k 1 -f DFPRF ${CI_G3} LABELS cpu 2d)
   add_superlu_dist_ci_test(3d_mc64 ${p} 4 -r 2 -c 1 -d 2 -p 1 -k 1 -f DFPRF ${CI_G3} LABELS cpu 3d)
   add_superlu_dist_ci_test(2d_diaginv ${p} 4 -r 2 -c 2 -D 1 -f DFPRF ${CI_G3} LABELS cpu 2d)
@@ -279,6 +287,7 @@ endforeach()
 add_superlu_dist_ci_test(2d_hwpm d 4 -r 2 -c 2 -p 2 -k 1 -f DFPRF ${CI_G3} LABELS cpu 2d)
 add_superlu_dist_ci_test(2d_hwpm s 4 -r 2 -c 2 -p 2 -k 1 -f DFPRF ${CI_G3} LABELS cpu 2d)
 add_superlu_dist_ci_test(2d_hwpm z 4 -r 2 -c 2 -p 2 -k 1 -f DFPRF ${CI_G3} LABELS cpu 2d)
+add_superlu_dist_ci_test(2d_hwpm c 4 -r 2 -c 2 -p 2 -k 1 -f DFPRF ${CI_G3} LABELS cpu 2d)
 # HWPM in the 3D interface needs a single Z-layer (CombBLAS works on
 # MPI_COMM_WORLD); with more layers pdgssvx3d rejects it
 add_superlu_dist_ci_test(3d_hwpm d 4 -r 2 -c 2 -d 1 -p 2 -k 1 -f DFPRF ${CI_G3} LABELS cpu 3d)

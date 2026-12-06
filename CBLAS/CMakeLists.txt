@@ -64,6 +64,27 @@ if (enable_complex16)
     )
 endif()
 
+if (enable_scomplex)
+    list(APPEND sources
+      icamax.c
+      scasum.c
+      caxpy.c
+      ccopy.c
+      scnrm2.c
+      cscal.c
+      scabs1.c
+      c_internal.c
+      cgemv.c
+      chemv.c
+      ctrsv.c
+      cgerc.c
+      cgeru.c
+      cher2.c
+      cgemm.c
+      ctrsm.c
+    )
+endif()
+
 add_library(blas ${sources} ${HEADERS})
 
 install(TARGETS blas DESTINATION "${INSTALL_LIB_DIR}")

@@ -304,4 +304,102 @@ if(enable_complex16)
   target_link_libraries(pzdrive_spawn ${all_link_libs})  
   install(TARGETS pzdrive_spawn RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")   
 
-endif()
+endif() #### end enable_complex16
+
+
+if(enable_scomplex)
+
+  set(CEXM pcdrive.c ccreate_matrix.c)
+  add_executable(pcdrive ${CEXM})
+  target_link_libraries(pcdrive ${all_link_libs})
+  install(TARGETS pcdrive RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM1 pcdrive1.c ccreate_matrix.c)
+  add_executable(pcdrive1 ${CEXM1})
+  target_link_libraries(pcdrive1 ${all_link_libs})
+  add_superlu_dist_example(pcdrive1 cg20.cua 2 2)
+  install(TARGETS pcdrive1 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM2 pcdrive2.c ccreate_matrix.c ccreate_matrix_perturbed.c)
+  add_executable(pcdrive2 ${CEXM2})
+  target_link_libraries(pcdrive2 ${all_link_libs})
+  add_superlu_dist_example(pcdrive2 cg20.cua 2 2)
+  install(TARGETS pcdrive2 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3 pcdrive3.c ccreate_matrix.c)
+  add_executable(pcdrive3 ${CEXM3})
+  target_link_libraries(pcdrive3 ${all_link_libs})
+  add_superlu_dist_example(pcdrive3 cg20.cua 2 2)
+  install(TARGETS pcdrive3 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM4 pcdrive4.c ccreate_matrix.c)
+  add_executable(pcdrive4 ${CEXM4})
+  target_link_libraries(pcdrive4 ${all_link_libs})
+  install(TARGETS pcdrive4 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D pcdrive3d.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d ${CEXM3D})
+  target_link_libraries(pcdrive3d ${all_link_libs})
+  install(TARGETS pcdrive3d RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D_VB pcdrive3d_vbatch.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d_vbatch ${CEXM3D_VB})
+  target_link_libraries(pcdrive3d_vbatch ${all_link_libs})
+  install(TARGETS pcdrive3d_vbatch RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D_VB2 pcdrive3d_vbatch2.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d_vbatch2 ${CEXM3D_VB2})
+  target_link_libraries(pcdrive3d_vbatch2 ${all_link_libs})
+  install(TARGETS pcdrive3d_vbatch2 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D_BD pcdrive3d_block_diag.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d_block_diag ${CEXM3D_BD})
+  target_link_libraries(pcdrive3d_block_diag ${all_link_libs})
+  install(TARGETS pcdrive3d_block_diag RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D1 pcdrive3d1.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d1 ${CEXM3D1})
+  target_link_libraries(pcdrive3d1 ${all_link_libs})
+  install(TARGETS pcdrive3d1 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D2 pcdrive3d2.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d2 ${CEXM3D2})
+  target_link_libraries(pcdrive3d2 ${all_link_libs})
+  install(TARGETS pcdrive3d2 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXM3D3 pcdrive3d3.c ccreate_matrix.c ccreate_matrix3d.c)
+  add_executable(pcdrive3d3 ${CEXM3D3})
+  target_link_libraries(pcdrive3d3 ${all_link_libs})
+  install(TARGETS pcdrive3d3 RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXMG pcdrive_ABglobal.c)
+  add_executable(pcdrive_ABglobal ${CEXMG})
+  target_link_libraries(pcdrive_ABglobal ${all_link_libs})
+  install(TARGETS pcdrive_ABglobal RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXMG1 pcdrive1_ABglobal.c)
+  add_executable(pcdrive1_ABglobal ${CEXMG1})
+  target_link_libraries(pcdrive1_ABglobal ${all_link_libs})
+  install(TARGETS pcdrive1_ABglobal RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXMG2 pcdrive2_ABglobal.c)
+  add_executable(pcdrive2_ABglobal ${CEXMG2})
+  target_link_libraries(pcdrive2_ABglobal ${all_link_libs})
+  install(TARGETS pcdrive2_ABglobal RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXMG3 pcdrive3_ABglobal.c)
+  add_executable(pcdrive3_ABglobal ${CEXMG3})
+  target_link_libraries(pcdrive3_ABglobal ${all_link_libs})
+  install(TARGETS pcdrive3_ABglobal RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXMG4 pcdrive4_ABglobal.c)
+  add_executable(pcdrive4_ABglobal ${CEXMG4})
+  target_link_libraries(pcdrive4_ABglobal ${all_link_libs})
+  install(TARGETS pcdrive4_ABglobal RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(CEXMS pcdrive_spawn.c ccreate_matrix.c)
+  add_executable(pcdrive_spawn ${CEXMS})
+  target_link_libraries(pcdrive_spawn ${all_link_libs})
+  install(TARGETS pcdrive_spawn RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+endif() #### end enable_scomplex

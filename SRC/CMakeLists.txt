@@ -363,6 +363,83 @@ if (HAVE_COMBBLAS)
 endif()
 endif() ######### enable compex16
 
+if(enable_scomplex)
+  list(APPEND headers
+       include/scomplex.h include/superlu_cdefs.h include/clustruct_gpu.h)
+
+      list(APPEND sources
+      scomplex/scomplex_dist.c
+      scomplex/clangs_dist.c
+      scomplex/cgsequ_dist.c
+      scomplex/claqgs_dist.c
+      scomplex/cutil_dist.c
+      scomplex/cmemory_dist.c
+      scomplex/cmyblas2_dist.c
+      scomplex/csp_blas2_dist.c
+      scomplex/csp_blas3_dist.c
+      scomplex/pcgssvx.c
+      scomplex/pcgssvx_ABglobal.c
+      scomplex/creadhb.c
+      scomplex/creadrb.c
+      scomplex/creadtriple.c
+      scomplex/creadtriple_noheader.c
+      scomplex/cbinary_io.c
+      scomplex/creadMM.c
+      scomplex/pcgsequ.c
+      scomplex/pclaqgs.c
+      scomplex/cldperm_dist.c
+      scomplex/pclangs.c
+      scomplex/pcutil.c
+      scomplex/pcsymbfact_distdata.c
+      scomplex/cdistribute.c
+      scomplex/pcdistribute.c
+      scomplex/pcdistribute3d.c
+      scomplex/c3DPartition.c
+      scomplex/pcdistribute-aux3d.c
+      scomplex/pcgstrf.c
+      scomplex/cstatic_schedule.c
+      scomplex/pcgstrf2.c
+      scomplex/pcgstrs.c
+      scomplex/pcgstrs3d.c
+      scomplex/pcgstrs1.c
+      scomplex/pcgstrs_lsum.c
+      scomplex/pcgstrs_Bglobal.c
+      scomplex/pcgsrfs.c
+      scomplex/pcgmres.c
+      scomplex/pcgsmv.c
+      scomplex/pcgsrfs_ABXglobal.c
+      scomplex/pcgsmv_AXglobal.c
+      scomplex/pcGetDiagU.c
+      scomplex/pcgssvx3d.c     ## 3D code
+      scomplex/cssvx3dAux.c
+      scomplex/cnrformat_loc3d.c
+      scomplex/pcgstrf3d.c
+      scomplex/ctreeFactorization.c
+      scomplex/ctreeFactorizationGPU.c
+      scomplex/cgather.c
+      scomplex/cscatter3d.c
+      scomplex/pc3dcomm.c
+      scomplex/ctrfAux.c
+      scomplex/ccommunication_aux.c
+      scomplex/ctrfCommWrapper.c
+      scomplex/csuperlu_blas.c
+      scomplex/pcgssvx3d_csc_batch.c # batch in CSC format
+      scomplex/pcgssvx3d_csc_vbatch.c
+      scomplex/cequil_batch.c # batch in CSC format
+      scomplex/cequil_vbatch.c
+      scomplex/cpivot_batch.c
+      scomplex/cpivot_vbatch.c
+     )
+
+if (TPL_ENABLE_CUDALIB)
+    list(APPEND sources cuda/pcgstrs_lsum_cuda.cu cuda/pcgstrs_perm_cuda.cu cuda/csuperlu_gpu.cu)
+endif()
+if (HAVE_COMBBLAS)
+    list(APPEND sources
+         scomplex/c_c2cpp_GetHWPM.cpp scomplex/cHWPM_CombBLAS.hpp)
+endif()
+endif() ######### enable scomplex
+
 if (TPL_ENABLE_HIPLIB)
   set(hipsources
     hip/pdgstrs_lsum_cuda.hip.cpp
@@ -378,6 +455,9 @@ if (TPL_ENABLE_HIPLIB)
   endif()
   if(enable_complex16)
     list(APPEND hipsources hip/pzgstrs_lsum_cuda.hip.cpp hip/pzgstrs_perm_cuda.hip.cpp hip/zsuperlu_gpu.hip.cpp)
+  endif()
+  if(enable_scomplex)
+    list(APPEND hipsources hip/pcgstrs_lsum_cuda.hip.cpp hip/pcgstrs_perm_cuda.hip.cpp hip/csuperlu_gpu.hip.cpp)
   endif()
 
   if (TPL_HIP_USE_LEGACY_FINDHIP)
