@@ -14,10 +14,11 @@ at the top-level directory.
  *        .ci_tests_gpu.sh).
  *
  * <pre>
- * One source, three programs.  It is compiled once per precision:
+ * One source, four programs.  It is compiled once per precision:
  *     -DSLU_CI_SINGLE     ->  pstest_ci   (psgssvx, psgssvx3d, ...)
  *     -DSLU_CI_DOUBLE     ->  pdtest_ci   (pdgssvx, pdgssvx3d, ...)
  *     -DSLU_CI_COMPLEX16  ->  pztest_ci   (pzgssvx, pzgssvx3d, ...)
+ *     -DSLU_CI_SCOMPLEX   ->  pctest_ci   (pcgssvx, pcgssvx3d, ...)
  *
  * Unlike the EXAMPLE drivers, which print an error and exit with status 0
  * whatever the error is, this program verifies every solution it computes
@@ -85,6 +86,20 @@ typedef double        real_t;
 #define TOL_RESID  1e-10
 #define TOL_FERR   1e-6
 #define TOL_ILU    1e-8
+#elif defined(SLU_CI_SCOMPLEX)
+#include "superlu_cdefs.h"
+typedef complex scalar_t;
+typedef float   real_t;
+#define P_(name)   pc##name
+#define X_(name)   c##name
+#define SMALLOC    complexMalloc_dist
+#define RMALLOC    floatMalloc_dist
+#define SLU_DT     SLU_C
+#define PRECNAME   "pctest_ci"
+#define IS_COMPLEX 1
+#define TOL_RESID  1e-4
+#define TOL_FERR   1e-2
+#define TOL_ILU    1e-3
 #elif defined(SLU_CI_SINGLE)
 #include "superlu_sdefs.h"
 typedef float scalar_t;
