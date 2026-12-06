@@ -225,6 +225,7 @@ contains the key CPP definitions used throughout the code.
     -Denable_single=ON | OFF
     -Denable_double=ON | OFF
     -Denable_complex16=ON | OFF
+    -Denable_scomplex=OFF | ON
     -Denable_python=ON | OFF
 
     -TPL_ENABLE_PARMETISLIB=ON | OFF
