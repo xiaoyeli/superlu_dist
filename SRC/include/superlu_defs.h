@@ -132,6 +132,7 @@ at the top-level directory.
 
 /* MPI C complex datatype */
 #define SuperLU_MPI_COMPLEX         MPI_C_COMPLEX
+#define SuperLU_MPI_FLOAT_COMPLEX   MPI_C_FLOAT_COMPLEX  /* single complex; same type as MPI_C_COMPLEX */
 #define SuperLU_MPI_DOUBLE_COMPLEX  MPI_C_DOUBLE_COMPLEX
 
 /* MPI_Datatype cannot be used in C typedef
