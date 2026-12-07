@@ -829,7 +829,10 @@ void psgssvx3d(superlu_dist_options_t *options, SuperMatrix *A,
        and must not be read, so only B is gathered (as for a FACTORED call). */
     int fastA = 0;
 #if defined(GPU_ACC) && defined(HAVE_MAGMA)
+    /* Not with refinement: it reads A on the host, so the caller keeps the
+       stacked matrix current and the regular path is taken. */
     fastA = (Fact == SamePattern_SameRowPerm && LUstruct->batch_dev != NULL &&
+             options->IterRefine == NOREFINE &&
              sbatchDevResAReady((sBatchFactorize_Handle) LUstruct->batch_dev));
 #endif
     sGatherNRformat_loc3d_allgrid(options, fastA ? FACTORED : Fact, (NRformat_loc *)A->Store,

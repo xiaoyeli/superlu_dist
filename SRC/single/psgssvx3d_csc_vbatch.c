@@ -715,7 +715,10 @@ svbatch_solve(
     int fastA = 0;
 #ifdef HAVE_MAGMA
     sBatchFactorize_Handle devws = (reuse && ctx) ? (sBatchFactorize_Handle) ctx->LUstruct.batch_dev : NULL;
-    fastA = (devws != NULL && sbatchDevResAReady(devws));
+    /* Host data with refinement: psgssvx3d refines against the stacked host
+       matrix, so it is stacked, scaled and permuted as usual and the device
+       L/U are refilled from it. */
+    fastA = (devws != NULL && sbatchDevResAReady(devws) && (options->GPURES == YES || options->IterRefine == NOREFINE));
 #endif
     /* DOFACT call: record the entry -> stacked-position map.  Not with host
        data and refinement: psgssvx3d_d2 refines against the stacked host

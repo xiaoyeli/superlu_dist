@@ -666,7 +666,10 @@ pdgssvx3d_csc_vbatch(
     int fastA = 0;
 #ifdef HAVE_MAGMA
     dBatchFactorize_Handle devws = (reuse && ctx) ? (dBatchFactorize_Handle) ctx->LUstruct.batch_dev : NULL;
-    fastA = (devws != NULL && dbatchDevResAReady(devws));
+    /* Host data with refinement: pdgssvx3d refines against the stacked host
+       matrix, so it is stacked, scaled and permuted as usual and the device
+       L/U are refilled from it. */
+    fastA = (devws != NULL && dbatchDevResAReady(devws) && (options->GPURES == YES || options->IterRefine == NOREFINE));
 #endif
     int buildA = (!reuse && dvbatch_devres_on());   /* DOFACT call: record the entry -> stacked-position map */
     /* Fast GPU-resident solve: a reuse call with device RHS/solution, the
