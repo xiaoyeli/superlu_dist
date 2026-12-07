@@ -23,6 +23,7 @@
 #endif
 #include <vector>
 #include <cstring>
+#include <climits>
 #include <iostream>
 
 
@@ -1161,15 +1162,15 @@ __global__ void scatterSysValsKernel(const T* vals, const int64_t* map2, const d
     T v = scale2[q] * vals[q];
     if (m < Lcnt) L[m] = v; else U[m - Lcnt] = v;
 }
-template<class T>
-__global__ void scatterSysPtrsKernel(T* const* Aptrs, const int* ent_sys, const int* ent_idx, const int64_t* map2, const double* scale2,
+template<class T, class V>
+__global__ void scatterSysPtrsKernel(V* const* Aptrs, const int* ent_sys, const int* ent_idx, const int64_t* map2, const double* scale2,
                                      int_t nnz, int64_t Lcnt, T* L, T* U)
 {
     int64_t q = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= nnz) return;
     int64_t m = map2[q];
     if (m < 0) return;
-    T v = scale2[q] * Aptrs[ent_sys[q]][ent_idx[q]];
+    T v = (T)(scale2[q] * Aptrs[ent_sys[q]][ent_idx[q]]);
     if (m < Lcnt) L[m] = v; else U[m - Lcnt] = v;
 }
 
@@ -1225,12 +1226,48 @@ int batchDevResSendAptrsT(TBatchFactorizeWorkspace<T>* ws, T **Aptrs)
     return 1;
 }
 
-template<class T>
-__global__ void gatherSysPtrsKernel(T* const* Aptrs, const int* ent_sys, const int* ent_idx, int_t nnz, T* out)
+template<class T, class U>
+__global__ void gatherSysPtrsKernel(U* const* Aptrs, const int* ent_sys, const int* ent_idx, int_t nnz, T* out)
 {
     int64_t q = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= nnz) return;
-    out[q] = Aptrs[ent_sys[q]][ent_idx[q]];
+    out[q] = (T) Aptrs[ent_sys[q]][ent_idx[q]];
+}
+
+/* Launches of the two kernels above through the caller's pointers.  ws->a_wide: the caller's values are double while
+   the factors are T (mixed precision, T = float only). */
+template<class T>
+void launchGatherSysPtrs(TBatchFactorizeWorkspace<T>* ws, unsigned nblocks, int nthreads)
+{
+    if (ws->a_wide) ABORT("device values wider than the factors: single precision factors only");
+    gatherSysPtrsKernel<T, T><<<nblocks, nthreads, 0, ws->stream>>>((T* const*) ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->nnz2, ws->d_avals);
+}
+template<>
+void launchGatherSysPtrs<float>(TBatchFactorizeWorkspace<float>* ws, unsigned nblocks, int nthreads)
+{
+    if (ws->a_wide)
+        gatherSysPtrsKernel<float, double><<<nblocks, nthreads, 0, ws->stream>>>((double* const*) ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->nnz2, ws->d_avals);
+    else
+        gatherSysPtrsKernel<float, float><<<nblocks, nthreads, 0, ws->stream>>>((float* const*) ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->nnz2, ws->d_avals);
+}
+template<class T>
+void launchScatterSysPtrs(TBatchFactorizeWorkspace<T>* ws, unsigned nblocks, int nthreads)
+{
+    LocalLU_type<T>& d = ws->d_localLU;
+    if (ws->a_wide) ABORT("device values wider than the factors: single precision factors only");
+    scatterSysPtrsKernel<T, T><<<nblocks, nthreads, 0, ws->stream>>>((T* const*) ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->d_map2, ws->d_scale2,
+                                                                    ws->nnz2, (int64_t) d.Lnzval_bc_cnt, d.Lnzval_bc_dat, d.Unzval_br_new_dat);
+}
+template<>
+void launchScatterSysPtrs<float>(TBatchFactorizeWorkspace<float>* ws, unsigned nblocks, int nthreads)
+{
+    LocalLU_type<float>& d = ws->d_localLU;
+    if (ws->a_wide)
+        scatterSysPtrsKernel<float, double><<<nblocks, nthreads, 0, ws->stream>>>((double* const*) ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->d_map2, ws->d_scale2,
+                                                                                  ws->nnz2, (int64_t) d.Lnzval_bc_cnt, d.Lnzval_bc_dat, d.Unzval_br_new_dat);
+    else
+        scatterSysPtrsKernel<float, float><<<nblocks, nthreads, 0, ws->stream>>>((float* const*) ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->d_map2, ws->d_scale2,
+                                                                                ws->nnz2, (int64_t) d.Lnzval_bc_cnt, d.Lnzval_bc_dat, d.Unzval_br_new_dat);
 }
 
 template<class T>
@@ -1242,7 +1279,7 @@ int batchDevResGatherAT(TBatchFactorizeWorkspace<T>* ws, int from_device, T **Ap
     int nthreads = 256;
     int64_t nblocks = ((int64_t) ws->nnz2 + nthreads - 1) / nthreads;
     if (!ws->capturing) batchDevResSendAptrsT<T>(ws, Aptrs);
-    gatherSysPtrsKernel<T><<<(unsigned) nblocks, nthreads, 0, ws->stream>>>(ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->nnz2, ws->d_avals);
+    launchGatherSysPtrs<T>(ws, (unsigned) nblocks, nthreads);
     gpuErrchk(gpuGetLastError());
     gpuErrchk(gpuMemcpyAsync(ws->h_avals_cat, ws->d_avals, sizeof(T) * (size_t) ws->nnz2, gpuMemcpyDeviceToHost, ws->stream));
     gpuErrchk(gpuStreamSynchronize(ws->stream));
@@ -1272,8 +1309,7 @@ int batchDevResRefillAT(TBatchFactorizeWorkspace<T>* ws, int from_device, T **Ap
     if (from_device) {
         if (!ws->capturing) batchDevResSendAptrsT<T>(ws, Aptrs);
         t1 = SuperLU_timer_();
-        scatterSysPtrsKernel<T><<<(unsigned) nblocks, nthreads, 0, ws->stream>>>(ws->d_Aptrs, ws->d_ent_sys, ws->d_ent_idx, ws->d_map2, ws->d_scale2,
-                                                                                  ws->nnz2, (int64_t) d.Lnzval_bc_cnt, d.Lnzval_bc_dat, d.Unzval_br_new_dat);
+        launchScatterSysPtrs<T>(ws, (unsigned) nblocks, nthreads);
     } else {
         size_t off = 0;
         for (int s = 0; s < ws->nsys; ++s) { memcpy(ws->h_avals_cat + off, Aptrs[s], sizeof(T) * (size_t) nnzd[s]); off += nnzd[s]; }
@@ -1368,39 +1404,50 @@ void freeBatchFactorizeWorkspaceT(TBatchFactorizeWorkspace<T>* ws)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // GPU-resident RHS / solution for the batched interface
+//
+// T is the precision of the solver (factors, x vector, scalings), U the precision of the caller's device arrays
+// (values, right-hand sides, solutions).  U == T in the plain interfaces; T = float with U = double is the
+// mixed-precision one (psgssvx3d_csc_vbatch_d2: single factorization and solves on double data, refined in double).
+// CTX is dvbatch_ctx_t or svbatch_ctx_t; the per-system pointer arrays are stored as T** there and cast here.
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+static inline int vb_wide(const dvbatch_ctx_t *) { return 0; }
+static inline int vb_wide(const svbatch_ctx_t *ctx) { return ctx->wide; }
+
+template<class T, class U>
 __global__ void vbatchStackRhsKernel(int_t m_big, int nrhs, const int_t* rowsys, const int_t* rowloc, const int_t* rhsdst,
-                                     const double* rscale, double* const* RHSptrs, const int* ldRHS, double* b)
+                                     const T* rscale, U* const* RHSptrs, const int* ldRHS, T* b)
 {
     int_t g = (int_t)((int64_t)blockIdx.x * blockDim.x + threadIdx.x);
     if (g >= m_big) return;
     int_t d = rowsys[g], i = rowloc[g];
-    const double* rhs = RHSptrs[d];
+    const U* rhs = RHSptrs[d];
     for (int k = 0; k < nrhs; ++k)
-        b[(int64_t)k * m_big + rhsdst[g]] = rscale[g] * rhs[(int64_t)k * ldRHS[d] + i];
+        b[(int64_t)k * m_big + rhsdst[g]] = (T)(rscale[g] * rhs[(int64_t)k * ldRHS[d] + i]);
 }
 
+template<class T, class U>
 __global__ void vbatchUnstackXKernel(int_t m_big, int nrhs, const int_t* rowsys, const int_t* rowloc, const int_t* xsrc,
-                                     const double* cscale, double* const* Xptrs, const int* ldX, const double* b)
+                                     const T* cscale, U* const* Xptrs, const int* ldX, const T* b)
 {
     int_t g = (int_t)((int64_t)blockIdx.x * blockDim.x + threadIdx.x);
     if (g >= m_big) return;
     int_t d = rowsys[g], i = rowloc[g];
-    double* x = Xptrs[d];
+    U* x = Xptrs[d];
     for (int k = 0; k < nrhs; ++k)
-        x[(int64_t)k * ldX[d] + i] = cscale[g] * b[(int64_t)k * m_big + xsrc[g]];
+        x[(int64_t)k * ldX[d] + i] = (U)(cscale[g] * b[(int64_t)k * m_big + xsrc[g]]);
 }
 
-extern "C" {
+template<class CTX> void vb_ir_free(CTX *ctx);
 
 /* Build (once, on the DOFACT call) the row maps that fold the per-system
    equilibration and permutations of the RHS and solution into two gathers. */
-int dvbatch_gpures_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr,
-                         double **ReqPtr, double **CeqPtr, DiagScale_t *DiagScale)
+template<class CTX, class T>
+int vb_gpures_setup(CTX *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr,
+                    T **ReqPtr, T **CeqPtr, DiagScale_t *DiagScale)
 {
     int_t m_big = ctx->m_big;
     std::vector<int_t> rowsys(m_big), rowloc(m_big), rhsdst(m_big), xsrc(m_big);
-    std::vector<double> rscale(m_big), cscale(m_big);
+    std::vector<T> rscale(m_big), cscale(m_big);
     int_t off = 0;
     for (int d = 0; d < batchCount; ++d) {
         int rowequ = (DiagScale[d] == ROW || DiagScale[d] == BOTH);
@@ -1410,64 +1457,66 @@ int dvbatch_gpures_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int **RpivP
             rowsys[g] = d; rowloc[g] = i;
             rhsdst[g] = off + CpivPtr[d][RpivPtr[d][i]];
             xsrc[g]   = off + CpivPtr[d][i];
-            rscale[g] = rowequ ? ReqPtr[d][i] : 1.0;
-            cscale[g] = colequ ? CeqPtr[d][i] : 1.0;
+            rscale[g] = rowequ ? ReqPtr[d][i] : (T) 1.0;
+            cscale[g] = colequ ? CeqPtr[d][i] : (T) 1.0;
         }
         off += m[d];
     }
-    gpuErrchk(gpuMalloc(&ctx->d_b, sizeof(double) * (size_t) m_big * ctx->nrhs));
+    gpuErrchk(gpuMalloc(&ctx->d_b, sizeof(T) * (size_t) m_big * ctx->nrhs));
     gpuErrchk(gpuMalloc(&ctx->d_rowsys, sizeof(int_t) * m_big));
     gpuErrchk(gpuMalloc(&ctx->d_rowloc, sizeof(int_t) * m_big));
     gpuErrchk(gpuMalloc(&ctx->d_rhsdst, sizeof(int_t) * m_big));
     gpuErrchk(gpuMalloc(&ctx->d_xsrc,   sizeof(int_t) * m_big));
-    gpuErrchk(gpuMalloc(&ctx->d_rscale, sizeof(double) * m_big));
-    gpuErrchk(gpuMalloc(&ctx->d_cscale, sizeof(double) * m_big));
-    gpuErrchk(gpuMalloc(&ctx->d_RHSptrs, sizeof(double*) * batchCount));
-    gpuErrchk(gpuMalloc(&ctx->d_Xptrs,   sizeof(double*) * batchCount));
+    gpuErrchk(gpuMalloc(&ctx->d_rscale, sizeof(T) * m_big));
+    gpuErrchk(gpuMalloc(&ctx->d_cscale, sizeof(T) * m_big));
+    gpuErrchk(gpuMalloc(&ctx->d_RHSptrs, sizeof(void*) * batchCount));
+    gpuErrchk(gpuMalloc(&ctx->d_Xptrs,   sizeof(void*) * batchCount));
     gpuErrchk(gpuMalloc(&ctx->d_ldRHS, sizeof(int) * batchCount));
     gpuErrchk(gpuMalloc(&ctx->d_ldX,   sizeof(int) * batchCount));
     gpuErrchk(gpuMemcpy(ctx->d_rowsys, rowsys.data(), sizeof(int_t) * m_big, gpuMemcpyHostToDevice));
     gpuErrchk(gpuMemcpy(ctx->d_rowloc, rowloc.data(), sizeof(int_t) * m_big, gpuMemcpyHostToDevice));
     gpuErrchk(gpuMemcpy(ctx->d_rhsdst, rhsdst.data(), sizeof(int_t) * m_big, gpuMemcpyHostToDevice));
     gpuErrchk(gpuMemcpy(ctx->d_xsrc,   xsrc.data(),   sizeof(int_t) * m_big, gpuMemcpyHostToDevice));
-    gpuErrchk(gpuMemcpy(ctx->d_rscale, rscale.data(), sizeof(double) * m_big, gpuMemcpyHostToDevice));
-    gpuErrchk(gpuMemcpy(ctx->d_cscale, cscale.data(), sizeof(double) * m_big, gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_rscale, rscale.data(), sizeof(T) * m_big, gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_cscale, cscale.data(), sizeof(T) * m_big, gpuMemcpyHostToDevice));
     return 0;
 }
 
 /* The per-system pointer arrays only go to the device when they changed
    since the last call (a synchronous copy of pageable memory otherwise). */
-static int vbatch_send_ptrs(double **d_ptrs, int *d_ld, double ***h_ptrs, int **h_ld, double **ptrs, int *ld, int n)
+static int vbatch_send_ptrs(void *d_ptrs, int *d_ld, void **h_ptrs, int **h_ld, const void *ptrs, int *ld, int n)
 {
-    if (*h_ptrs && memcmp(*h_ptrs, ptrs, sizeof(double*) * n) == 0 && memcmp(*h_ld, ld, sizeof(int) * n) == 0) return 0;
-    if (!*h_ptrs) { *h_ptrs = (double **) malloc(sizeof(double*) * n); *h_ld = (int *) malloc(sizeof(int) * n); }
-    memcpy(*h_ptrs, ptrs, sizeof(double*) * n); memcpy(*h_ld, ld, sizeof(int) * n);
-    gpuErrchk(gpuMemcpy(d_ptrs, ptrs, sizeof(double*) * n, gpuMemcpyHostToDevice));
+    if (*h_ptrs && memcmp(*h_ptrs, ptrs, sizeof(void*) * n) == 0 && memcmp(*h_ld, ld, sizeof(int) * n) == 0) return 0;
+    if (!*h_ptrs) { *h_ptrs = malloc(sizeof(void*) * n); *h_ld = (int *) malloc(sizeof(int) * n); }
+    memcpy(*h_ptrs, ptrs, sizeof(void*) * n); memcpy(*h_ld, ld, sizeof(int) * n);
+    gpuErrchk(gpuMemcpy(d_ptrs, ptrs, sizeof(void*) * n, gpuMemcpyHostToDevice));
     gpuErrchk(gpuMemcpy(d_ld, ld, sizeof(int) * n, gpuMemcpyHostToDevice));
     return 1;
 }
 
-int dvbatch_gpures_stack(dvbatch_ctx_t *ctx, int batchCount, double **RHSptr, int *ldRHS, int nrhs)
+template<class CTX, class T, class U>
+int vb_gpures_stack(CTX *ctx, int batchCount, T **RHSptr, int *ldRHS, int nrhs)
 {
     double t0 = SuperLU_timer_();
-    vbatch_send_ptrs(ctx->d_RHSptrs, ctx->d_ldRHS, &ctx->h_RHSptrs, &ctx->h_ldRHS, RHSptr, ldRHS, batchCount);
+    vbatch_send_ptrs(ctx->d_RHSptrs, ctx->d_ldRHS, (void**)&ctx->h_RHSptrs, &ctx->h_ldRHS, RHSptr, ldRHS, batchCount);
     int nthreads = 256;
     int64_t nblocks = ((int64_t) ctx->m_big + nthreads - 1) / nthreads;
-    vbatchStackRhsKernel<<<(unsigned) nblocks, nthreads>>>(ctx->m_big, nrhs, ctx->d_rowsys, ctx->d_rowloc, ctx->d_rhsdst,
-                                                          ctx->d_rscale, ctx->d_RHSptrs, ctx->d_ldRHS, ctx->d_b);
+    vbatchStackRhsKernel<T, U><<<(unsigned) nblocks, nthreads>>>(ctx->m_big, nrhs, ctx->d_rowsys, ctx->d_rowloc, ctx->d_rhsdst,
+                                                                ctx->d_rscale, (U* const*) ctx->d_RHSptrs, ctx->d_ldRHS, ctx->d_b);
     gpuErrchk(gpuGetLastError());
     if (slu_bprof_on()) { gpuErrchk(gpuDeviceSynchronize()); printf("\tGPURES stack RHS time = %.4f\n", SuperLU_timer_() - t0); }
     return 0;
 }
 
-int dvbatch_gpures_unstack(dvbatch_ctx_t *ctx, int batchCount, double **Xptr, int *ldX, int nrhs)
+template<class CTX, class T, class U>
+int vb_gpures_unstack(CTX *ctx, int batchCount, T **Xptr, int *ldX, int nrhs)
 {
     double t0 = SuperLU_timer_();
-    vbatch_send_ptrs(ctx->d_Xptrs, ctx->d_ldX, &ctx->h_Xptrs, &ctx->h_ldX, Xptr, ldX, batchCount);
+    vbatch_send_ptrs(ctx->d_Xptrs, ctx->d_ldX, (void**)&ctx->h_Xptrs, &ctx->h_ldX, Xptr, ldX, batchCount);
     int nthreads = 256;
     int64_t nblocks = ((int64_t) ctx->m_big + nthreads - 1) / nthreads;
-    vbatchUnstackXKernel<<<(unsigned) nblocks, nthreads>>>(ctx->m_big, nrhs, ctx->d_rowsys, ctx->d_rowloc, ctx->d_xsrc,
-                                                          ctx->d_cscale, ctx->d_Xptrs, ctx->d_ldX, ctx->d_b);
+    vbatchUnstackXKernel<T, U><<<(unsigned) nblocks, nthreads>>>(ctx->m_big, nrhs, ctx->d_rowsys, ctx->d_rowloc, ctx->d_xsrc,
+                                                                ctx->d_cscale, (U* const*) ctx->d_Xptrs, ctx->d_ldX, ctx->d_b);
     gpuErrchk(gpuGetLastError());
     gpuErrchk(gpuDeviceSynchronize());   /* end of the call: the caller's X is ready */
     if (slu_bprof_on()) printf("\tGPURES unstack X time = %.4f\n", SuperLU_timer_() - t0);
@@ -1476,22 +1525,23 @@ int dvbatch_gpures_unstack(dvbatch_ctx_t *ctx, int batchCount, double **Xptr, in
 
 /* New equilibration, same permutations: refresh the per-row scalings of the
    RHS and solution gathers. */
-int dvbatch_gpures_rescale(dvbatch_ctx_t *ctx, int batchCount, int *m, double **ReqPtr, double **CeqPtr, DiagScale_t *DiagScale)
+template<class CTX, class T>
+int vb_gpures_rescale(CTX *ctx, int batchCount, int *m, T **ReqPtr, T **CeqPtr, DiagScale_t *DiagScale)
 {
     int_t m_big = ctx->m_big;
-    std::vector<double> rscale(m_big), cscale(m_big);
+    std::vector<T> rscale(m_big), cscale(m_big);
     int_t off = 0;
     for (int d = 0; d < batchCount; ++d) {
         int rowequ = (DiagScale[d] == ROW || DiagScale[d] == BOTH);
         int colequ = (DiagScale[d] == COL || DiagScale[d] == BOTH);
         for (int i = 0; i < m[d]; ++i) {
-            rscale[off + i] = rowequ ? ReqPtr[d][i] : 1.0;
-            cscale[off + i] = colequ ? CeqPtr[d][i] : 1.0;
+            rscale[off + i] = rowequ ? ReqPtr[d][i] : (T) 1.0;
+            cscale[off + i] = colequ ? CeqPtr[d][i] : (T) 1.0;
         }
         off += m[d];
     }
-    gpuErrchk(gpuMemcpy(ctx->d_rscale, rscale.data(), sizeof(double) * m_big, gpuMemcpyHostToDevice));
-    gpuErrchk(gpuMemcpy(ctx->d_cscale, cscale.data(), sizeof(double) * m_big, gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_rscale, rscale.data(), sizeof(T) * m_big, gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_cscale, cscale.data(), sizeof(T) * m_big, gpuMemcpyHostToDevice));
     return 0;
 }
 
@@ -1500,29 +1550,32 @@ int dvbatch_gpures_rescale(dvbatch_ctx_t *ctx, int batchCount, int *m, double **
 // caller's solution, through maps that fold the stacking, the per-system scalings and permutations, and the
 // stacked system's own permutation into one gather each (see dSOLVEstruct_t.fast_*).
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+template<class T, class U>
 __global__ void vbatchFastStackKernel(int_t xlen, const int_t* fin_g, const int* fin_j, const int_t* rowsys, const int_t* rowloc,
-                                      const double* rscale, double* const* RHSptrs, const int* ldRHS, double* x)
+                                      const T* rscale, U* const* RHSptrs, const int* ldRHS, T* x)
 {
     int_t s = (int_t)((int64_t)blockIdx.x * blockDim.x + threadIdx.x);
     if (s >= xlen) return;
     int_t g = fin_g[s];
-    if (g < 0) { x[s] = 0.0; return; }
+    if (g < 0) { x[s] = (T) 0.0; return; }
     int_t d = rowsys[g], i = rowloc[g];
-    x[s] = rscale[g] * RHSptrs[d][(int64_t) fin_j[s] * ldRHS[d] + i];
+    x[s] = (T)(rscale[g] * RHSptrs[d][(int64_t) fin_j[s] * ldRHS[d] + i]);
 }
 
+template<class T, class U>
 __global__ void vbatchFastUnstackKernel(int_t m_big, int nrhs, const int_t* fout_s, const int_t* rowsys, const int_t* rowloc,
-                                        const double* cscale, double* const* Xptrs, const int* ldX, const double* x)
+                                        const T* cscale, U* const* Xptrs, const int* ldX, const T* x)
 {
     int64_t q = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= (int64_t) m_big * nrhs) return;
     int_t g = (int_t)(q % m_big); int j = (int)(q / m_big);
     int_t d = rowsys[g], i = rowloc[g];
-    Xptrs[d][(int64_t) j * ldX[d] + i] = cscale[g] * x[fout_s[q]];
+    Xptrs[d][(int64_t) j * ldX[d] + i] = (U)(cscale[g] * x[fout_s[q]]);
 }
 
-int dvbatch_fast_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr, int nrhs,
-                       const int_t *fast_in, const int_t *fast_out, int_t xlen)
+template<class CTX>
+int vb_fast_setup(CTX *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr, int nrhs,
+                  const int_t *fast_in, const int_t *fast_out, int_t xlen)
 {
     int_t m_big = ctx->m_big;
     std::vector<int_t> inv(m_big, -1), xsrc(m_big);
@@ -1558,29 +1611,32 @@ int dvbatch_fast_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr
     return 0;
 }
 
-int dvbatch_fast_send_ptrs(dvbatch_ctx_t *ctx, int batchCount, double **RHSptr, int *ldRHS, double **Xptr, int *ldX)
+template<class CTX>
+int vb_fast_send_ptrs(CTX *ctx, int batchCount, const void *RHSptr, int *ldRHS, const void *Xptr, int *ldX)
 {
-    vbatch_send_ptrs(ctx->d_RHSptrs, ctx->d_ldRHS, &ctx->h_RHSptrs, &ctx->h_ldRHS, RHSptr, ldRHS, batchCount);
-    vbatch_send_ptrs(ctx->d_Xptrs, ctx->d_ldX, &ctx->h_Xptrs, &ctx->h_ldX, Xptr, ldX, batchCount);
+    vbatch_send_ptrs(ctx->d_RHSptrs, ctx->d_ldRHS, (void**)&ctx->h_RHSptrs, &ctx->h_ldRHS, RHSptr, ldRHS, batchCount);
+    vbatch_send_ptrs(ctx->d_Xptrs, ctx->d_ldX, (void**)&ctx->h_Xptrs, &ctx->h_ldX, Xptr, ldX, batchCount);
     return 0;
 }
 
-int dvbatch_fast_stack(dvbatch_ctx_t *ctx, double *d_x, void *stream)
+template<class CTX, class T, class U>
+int vb_fast_stack(CTX *ctx, T *d_x, void *stream)
 {
     int nthreads = 256;
     int64_t nblocks = ((int64_t) ctx->fast_xlen + nthreads - 1) / nthreads;
-    vbatchFastStackKernel<<<(unsigned) nblocks, nthreads, 0, (gpuStream_t) stream>>>(ctx->fast_xlen, ctx->d_fin_g, ctx->d_fin_j, ctx->d_rowsys, ctx->d_rowloc,
-                                                                                    ctx->d_rscale, ctx->d_RHSptrs, ctx->d_ldRHS, d_x);
+    vbatchFastStackKernel<T, U><<<(unsigned) nblocks, nthreads, 0, (gpuStream_t) stream>>>(ctx->fast_xlen, ctx->d_fin_g, ctx->d_fin_j, ctx->d_rowsys, ctx->d_rowloc,
+                                                                                          ctx->d_rscale, (U* const*) ctx->d_RHSptrs, ctx->d_ldRHS, d_x);
     gpuErrchk(gpuGetLastError());
     return 0;
 }
 
-int dvbatch_fast_unstack(dvbatch_ctx_t *ctx, int nrhs, const double *d_x, void *stream)
+template<class CTX, class T, class U>
+int vb_fast_unstack(CTX *ctx, int nrhs, const T *d_x, void *stream)
 {
     int nthreads = 256;
     int64_t nblocks = ((int64_t) ctx->m_big * nrhs + nthreads - 1) / nthreads;
-    vbatchFastUnstackKernel<<<(unsigned) nblocks, nthreads, 0, (gpuStream_t) stream>>>(ctx->m_big, nrhs, ctx->d_fout_s, ctx->d_rowsys, ctx->d_rowloc,
-                                                                                      ctx->d_cscale, ctx->d_Xptrs, ctx->d_ldX, d_x);
+    vbatchFastUnstackKernel<T, U><<<(unsigned) nblocks, nthreads, 0, (gpuStream_t) stream>>>(ctx->m_big, nrhs, ctx->d_fout_s, ctx->d_rowsys, ctx->d_rowloc,
+                                                                                            ctx->d_cscale, (U* const*) ctx->d_Xptrs, ctx->d_ldX, d_x);
     gpuErrchk(gpuGetLastError());
     return 0;
 }
@@ -1589,7 +1645,7 @@ int dvbatch_fast_unstack(dvbatch_ctx_t *ctx, int nrhs, const double *d_x, void *
 // CUDA graph of a whole reuse call: everything issued on the stream between begin and end is recorded, not run; the
 // instantiated graph replays it with one launch.
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-int dvbatch_graph_begin(void *stream)
+static int vb_graph_begin(void *stream)
 {
 #ifdef HAVE_CUDA
     cudaError_t e = cudaStreamBeginCapture((cudaStream_t) stream, cudaStreamCaptureModeRelaxed);
@@ -1600,7 +1656,7 @@ int dvbatch_graph_begin(void *stream)
 #endif
 }
 
-int dvbatch_graph_end(void *stream, void **exec)
+static int vb_graph_end(void *stream, void **exec)
 {
 #ifdef HAVE_CUDA
     cudaGraph_t g = NULL; cudaGraphExec_t x = NULL;
@@ -1623,7 +1679,7 @@ int dvbatch_graph_end(void *stream, void **exec)
 #endif
 }
 
-int dvbatch_graph_launch(void *exec, void *stream)
+static int vb_graph_launch(void *exec, void *stream)
 {
 #ifdef HAVE_CUDA
     gpuErrchk(cudaGraphLaunch((cudaGraphExec_t) exec, (cudaStream_t) stream));
@@ -1634,14 +1690,15 @@ int dvbatch_graph_launch(void *exec, void *stream)
 #endif
 }
 
-void dvbatch_graph_free(void **exec)
+static void vb_graph_free(void **exec)
 {
 #ifdef HAVE_CUDA
     if (*exec) { cudaGraphExecDestroy((cudaGraphExec_t) *exec); *exec = NULL; }
 #endif
 }
 
-void dvbatch_gpures_free(dvbatch_ctx_t *ctx)
+template<class CTX>
+void vb_gpures_free(CTX *ctx)
 {
     void **p[] = { (void**)&ctx->d_b, (void**)&ctx->d_rowsys, (void**)&ctx->d_rowloc, (void**)&ctx->d_rhsdst, (void**)&ctx->d_xsrc,
                    (void**)&ctx->d_rscale, (void**)&ctx->d_cscale, (void**)&ctx->d_RHSptrs, (void**)&ctx->d_Xptrs,
@@ -1650,8 +1707,72 @@ void dvbatch_gpures_free(dvbatch_ctx_t *ctx)
     void **h[] = { (void**)&ctx->h_RHSptrs, (void**)&ctx->h_Xptrs, (void**)&ctx->h_ldRHS, (void**)&ctx->h_ldX };
     for (size_t i = 0; i < sizeof(h) / sizeof(h[0]); ++i) if (*h[i]) { free(*h[i]); *h[i] = NULL; }
     ctx->fast_xlen = 0;
-    dvbatch_graph_free(&ctx->graph_exec); ctx->graph_state = 0;
+    vb_graph_free(&ctx->graph_exec); ctx->graph_state = 0;
+    vb_ir_free(ctx);
 }
+
+/* C entry points: double, and single with the caller's arrays in single (ctx->wide == 0) or double (ctx->wide). */
+extern "C" {
+
+int dvbatch_gpures_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr,
+                         double **ReqPtr, double **CeqPtr, DiagScale_t *DiagScale)
+{ return vb_gpures_setup<dvbatch_ctx_t, double>(ctx, batchCount, m, RpivPtr, CpivPtr, ReqPtr, CeqPtr, DiagScale); }
+int dvbatch_gpures_stack(dvbatch_ctx_t *ctx, int batchCount, double **RHSptr, int *ldRHS, int nrhs)
+{ return vb_gpures_stack<dvbatch_ctx_t, double, double>(ctx, batchCount, RHSptr, ldRHS, nrhs); }
+int dvbatch_gpures_unstack(dvbatch_ctx_t *ctx, int batchCount, double **Xptr, int *ldX, int nrhs)
+{ return vb_gpures_unstack<dvbatch_ctx_t, double, double>(ctx, batchCount, Xptr, ldX, nrhs); }
+int dvbatch_gpures_rescale(dvbatch_ctx_t *ctx, int batchCount, int *m, double **ReqPtr, double **CeqPtr, DiagScale_t *DiagScale)
+{ return vb_gpures_rescale<dvbatch_ctx_t, double>(ctx, batchCount, m, ReqPtr, CeqPtr, DiagScale); }
+int dvbatch_fast_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr, int nrhs,
+                       const int_t *fast_in, const int_t *fast_out, int_t xlen)
+{ return vb_fast_setup(ctx, batchCount, m, RpivPtr, CpivPtr, nrhs, fast_in, fast_out, xlen); }
+int dvbatch_fast_send_ptrs(dvbatch_ctx_t *ctx, int batchCount, double **RHSptr, int *ldRHS, double **Xptr, int *ldX)
+{ return vb_fast_send_ptrs(ctx, batchCount, RHSptr, ldRHS, Xptr, ldX); }
+int dvbatch_fast_stack(dvbatch_ctx_t *ctx, double *d_x, void *stream)
+{ return vb_fast_stack<dvbatch_ctx_t, double, double>(ctx, d_x, stream); }
+int dvbatch_fast_unstack(dvbatch_ctx_t *ctx, int nrhs, const double *d_x, void *stream)
+{ return vb_fast_unstack<dvbatch_ctx_t, double, double>(ctx, nrhs, d_x, stream); }
+int dvbatch_graph_begin(void *stream) { return vb_graph_begin(stream); }
+int dvbatch_graph_end(void *stream, void **exec) { return vb_graph_end(stream, exec); }
+int dvbatch_graph_launch(void *exec, void *stream) { return vb_graph_launch(exec, stream); }
+void dvbatch_graph_free(void **exec) { vb_graph_free(exec); }
+void dvbatch_gpures_free(dvbatch_ctx_t *ctx) { vb_gpures_free(ctx); }
+
+int svbatch_gpures_setup(svbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr,
+                         float **ReqPtr, float **CeqPtr, DiagScale_t *DiagScale)
+{ return vb_gpures_setup<svbatch_ctx_t, float>(ctx, batchCount, m, RpivPtr, CpivPtr, ReqPtr, CeqPtr, DiagScale); }
+int svbatch_gpures_stack(svbatch_ctx_t *ctx, int batchCount, float **RHSptr, int *ldRHS, int nrhs)
+{
+    return ctx->wide ? vb_gpures_stack<svbatch_ctx_t, float, double>(ctx, batchCount, RHSptr, ldRHS, nrhs)
+                     : vb_gpures_stack<svbatch_ctx_t, float, float>(ctx, batchCount, RHSptr, ldRHS, nrhs);
+}
+int svbatch_gpures_unstack(svbatch_ctx_t *ctx, int batchCount, float **Xptr, int *ldX, int nrhs)
+{
+    return ctx->wide ? vb_gpures_unstack<svbatch_ctx_t, float, double>(ctx, batchCount, Xptr, ldX, nrhs)
+                     : vb_gpures_unstack<svbatch_ctx_t, float, float>(ctx, batchCount, Xptr, ldX, nrhs);
+}
+int svbatch_gpures_rescale(svbatch_ctx_t *ctx, int batchCount, int *m, float **ReqPtr, float **CeqPtr, DiagScale_t *DiagScale)
+{ return vb_gpures_rescale<svbatch_ctx_t, float>(ctx, batchCount, m, ReqPtr, CeqPtr, DiagScale); }
+int svbatch_fast_setup(svbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr, int nrhs,
+                       const int_t *fast_in, const int_t *fast_out, int_t xlen)
+{ return vb_fast_setup(ctx, batchCount, m, RpivPtr, CpivPtr, nrhs, fast_in, fast_out, xlen); }
+int svbatch_fast_send_ptrs(svbatch_ctx_t *ctx, int batchCount, float **RHSptr, int *ldRHS, float **Xptr, int *ldX)
+{ return vb_fast_send_ptrs(ctx, batchCount, RHSptr, ldRHS, Xptr, ldX); }
+int svbatch_fast_stack(svbatch_ctx_t *ctx, float *d_x, void *stream)
+{
+    return ctx->wide ? vb_fast_stack<svbatch_ctx_t, float, double>(ctx, d_x, stream)
+                     : vb_fast_stack<svbatch_ctx_t, float, float>(ctx, d_x, stream);
+}
+int svbatch_fast_unstack(svbatch_ctx_t *ctx, int nrhs, const float *d_x, void *stream)
+{
+    return ctx->wide ? vb_fast_unstack<svbatch_ctx_t, float, double>(ctx, nrhs, d_x, stream)
+                     : vb_fast_unstack<svbatch_ctx_t, float, float>(ctx, nrhs, d_x, stream);
+}
+int svbatch_graph_begin(void *stream) { return vb_graph_begin(stream); }
+int svbatch_graph_end(void *stream, void **exec) { return vb_graph_end(stream, exec); }
+int svbatch_graph_launch(void *exec, void *stream) { return vb_graph_launch(exec, stream); }
+void svbatch_graph_free(void **exec) { vb_graph_free(exec); }
+void svbatch_gpures_free(svbatch_ctx_t *ctx) { vb_gpures_free(ctx); }
 
 } /* extern "C" */
 
@@ -1661,6 +1782,299 @@ void dvbatch_gpures_free(dvbatch_ctx_t *ctx)
 typedef TBatchFactorizeWorkspace<float >        sBatchFactorizeWorkspace;
 typedef TBatchFactorizeWorkspace<double>        dBatchFactorizeWorkspace;
 typedef TBatchFactorizeWorkspace<doublecomplex> zBatchFactorizeWorkspace;
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Iterative refinement on the device for the batched fast path (GPU-resident A, RHS and solution).
+//
+// One refinement step is one batched SpMV (the residual of every system of the batch, in the caller's original,
+// unscaled and unpermuted ordering) and one triangular solve.  Nothing is synchronized and nothing is decided on
+// the host: a correction is accepted per system and right-hand side on the device, when it lowers that system's
+// backward error ||b - A x||_inf / ||b||_inf, so the whole sequence can be captured in the CUDA graph of the call.
+//
+// The residual, the candidate solution and the backward errors are always double, whatever the precision T of the
+// solver and U of the caller's arrays: with T = float and U = double this is mixed-precision refinement (single
+// factorization and solves, residual and solution in double).
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+#define VBATCH_IR_NT 128
+
+/* Batched SpMV over the stacked rows of all systems, one thread per (row, right-hand side):
+       resid != 0:  y = b - A x      (b through the caller's per-system pointers)
+       resid == 0:  y = A x
+   The structure is one CSR over the stacked rows (rowptr / col: stacked column / idx: position of the entry in its
+   system's value array); the values are read where the caller keeps them, through the per-system pointers, so no
+   copy of A is made per call.  x and y are stacked double vectors of m_big entries per right-hand side. */
+template<class U>
+__global__ void vbatchSpmvKernel(int_t m_big, int nrhs, int resid, const int* rowptr, const int* col, const int* idx,
+                                 const int_t* rowsys, const int_t* rowloc, U* const* Aptrs,
+                                 U* const* RHSptrs, const int* ldRHS, const double* x, double* y)
+{
+    int64_t q = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (q >= (int64_t) m_big * nrhs) return;
+    int_t g = (int_t)(q % m_big); int j = (int)(q / m_big);
+    int_t d = rowsys[g];
+    const U* a = Aptrs[d];
+    const double* xj = x + (int64_t) j * m_big;
+    double s = 0.0;
+    for (int p = rowptr[g]; p < rowptr[g + 1]; ++p) s += (double) a[idx[p]] * xj[col[p]];
+    y[q] = resid ? (double) RHSptrs[d][(int64_t) j * ldRHS[d] + rowloc[g]] - s : s;
+}
+
+/* xn = (first ? 0 : X) + C * z: the solver's result z (a solution, or a correction) brought back to the caller's
+   ordering and scaling, into a stacked candidate; the caller's X is not written here. */
+template<class T, class U>
+__global__ void vbatchIRUpdateKernel(int_t m_big, int nrhs, int first, const int_t* fout_s, const int_t* rowsys,
+                                     const int_t* rowloc, const T* cscale, U* const* Xptrs, const int* ldX,
+                                     const T* z, double* xn)
+{
+    int64_t q = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (q >= (int64_t) m_big * nrhs) return;
+    int_t g = (int_t)(q % m_big); int j = (int)(q / m_big);
+    double v = (double) cscale[g] * (double) z[fout_s[q]];
+    if (!first) { int_t d = rowsys[g]; v += (double) Xptrs[d][(int64_t) j * ldX[d] + rowloc[g]]; }
+    xn[q] = v;
+}
+
+__device__ inline double vbatch_nanmax(double a, double b) { return (b > a || b != b) ? b : a; }   /* NaN is kept */
+
+/* One block per (system, right-hand side): backward error of the candidate, ||r2||_inf / ||b||_inf, and the decision.
+   The first candidate (the plain solve) is always taken; a refined one only if it lowers the backward error. */
+template<class U>
+__global__ void vbatchIRNormKernel(int nsys, int_t m_big, int first, const int_t* sysrow, U* const* RHSptrs,
+                                   const int* ldRHS, const double* r2, double* berr, int* acc)
+{
+    __shared__ double srn[VBATCH_IR_NT], sbn[VBATCH_IR_NT];
+    int dj = blockIdx.x, d = dj % nsys, j = dj / nsys, t = threadIdx.x;
+    int_t g0 = sysrow[d], md = sysrow[d + 1] - g0;
+    const U* b = RHSptrs[d] + (int64_t) j * ldRHS[d];
+    const double* r = r2 + (int64_t) j * m_big + g0;
+    double rn = 0.0, bn = 0.0;
+    for (int_t i = t; i < md; i += VBATCH_IR_NT) { rn = vbatch_nanmax(rn, fabs(r[i])); bn = vbatch_nanmax(bn, fabs((double) b[i])); }
+    srn[t] = rn; sbn[t] = bn;
+    __syncthreads();
+    for (int h = VBATCH_IR_NT / 2; h > 0; h >>= 1) {
+        if (t < h) { srn[t] = vbatch_nanmax(srn[t], srn[t + h]); sbn[t] = vbatch_nanmax(sbn[t], sbn[t + h]); }
+        __syncthreads();
+    }
+    if (t == 0) {
+        double e = (sbn[0] > 0.0) ? srn[0] / sbn[0] : srn[0];
+        int a = first ? 1 : (e < berr[dj]);   /* NaN never lowers anything */
+        if (a) berr[dj] = e;
+        acc[dj] = a;
+    }
+}
+
+/* Accepted candidates go to the caller's X, and their residual becomes the right-hand side of the next correction. */
+template<class U>
+__global__ void vbatchIRAcceptKernel(int_t m_big, int nrhs, int nsys, const int* acc, const int_t* rowsys, const int_t* rowloc,
+                                     U* const* Xptrs, const int* ldX, const double* xn, const double* r2, double* r)
+{
+    int64_t q = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (q >= (int64_t) m_big * nrhs) return;
+    int_t g = (int_t)(q % m_big); int j = (int)(q / m_big);
+    int_t d = rowsys[g];
+    if (!acc[d + (int64_t) j * nsys]) return;
+    Xptrs[d][(int64_t) j * ldX[d] + rowloc[g]] = (U) xn[q];
+    r[q] = r2[q];
+}
+
+/* The residual into the solver's x layout, as vbatchFastStackKernel does with the right-hand side.  A system whose
+   last correction was rejected has stopped: its right-hand side is zero, so are its later corrections. */
+template<class T>
+__global__ void vbatchIRStackKernel(int_t xlen, int_t m_big, int nsys, const int_t* fin_g, const int* fin_j, const int_t* rowsys,
+                                    const T* rscale, const int* acc, const double* r, T* x)
+{
+    int_t s = (int_t)((int64_t)blockIdx.x * blockDim.x + threadIdx.x);
+    if (s >= xlen) return;
+    int_t g = fin_g[s];
+    if (g < 0) { x[s] = (T) 0.0; return; }
+    int j = fin_j[s];
+    x[s] = acc[rowsys[g] + (int64_t) j * nsys] ? (T)((double) rscale[g] * r[g + (int64_t) j * m_big]) : (T) 0.0;
+}
+
+template<class CTX>
+void vb_ir_free(CTX *ctx)
+{
+    void **p[] = { (void**)&ctx->d_ir_rowptr, (void**)&ctx->d_ir_col, (void**)&ctx->d_ir_idx, (void**)&ctx->d_ir_sysrow,
+                   (void**)&ctx->d_ir_r, (void**)&ctx->d_ir_r2, (void**)&ctx->d_ir_xn, (void**)&ctx->d_ir_berr, (void**)&ctx->d_ir_acc };
+    for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); ++i) if (*p[i]) { gpuErrchk(gpuFree(*p[i])); *p[i] = NULL; }
+    if (ctx->h_ir_berr) {
+#ifdef HAVE_CUDA
+        if (cudaFreeHost(ctx->h_ir_berr) != cudaSuccess) { cudaGetLastError(); free(ctx->h_ir_berr); }
+#else
+        free(ctx->h_ir_berr);
+#endif
+        ctx->h_ir_berr = NULL;
+    }
+    ctx->ir_ready = 0;
+}
+
+/* Build (on the DOFACT call, after the factorization) the CSR structure of the batch in the caller's original
+   ordering.  At that point the row indices of every handle carry perm_c[perm_r[.]] (the driver permutes them in
+   place), which is undone here; the columns and the positions of the entries are the caller's. */
+template<class CTX>
+int vb_ir_setup(CTX *ctx, int batchCount, int *m, int *n, handle_t *SparseMatrix_handles,
+                int **RpivPtr, int **CpivPtr)
+{
+    vb_ir_free(ctx);
+    int_t m_big = ctx->m_big;
+    int nrhs = ctx->nrhs;
+    int64_t nnz_all = 0;
+    for (int d = 0; d < batchCount; ++d) {
+        if (m[d] != n[d]) return -1;
+        nnz_all += ((NCformat *) ((SuperMatrix *) SparseMatrix_handles[d])->Store)->nnz;
+    }
+    if (nnz_all > (int64_t) INT_MAX || nrhs < 1) return -1;
+
+    std::vector<int> rowptr((size_t) m_big + 1, 0), col((size_t) nnz_all), idx((size_t) nnz_all);
+    std::vector<int_t> sysrow((size_t) batchCount + 1);
+    std::vector<int> inv;
+    int_t off = 0;
+    for (int d = 0; d < batchCount; ++d) {      /* row counts */
+        NCformat *As = (NCformat *) ((SuperMatrix *) SparseMatrix_handles[d])->Store;
+        sysrow[d] = off;
+        inv.assign(m[d], -1);
+        for (int i = 0; i < m[d]; ++i) {
+            int pr = RpivPtr[d][i];
+            if (pr < 0 || pr >= m[d]) return -1;
+            int pc = CpivPtr[d][pr];
+            if (pc < 0 || pc >= m[d] || inv[pc] >= 0) return -1;
+            inv[pc] = i;
+        }
+        for (int_t p = 0; p < As->nnz; ++p) {
+            int_t ir = As->rowind[p];
+            if (ir < 0 || ir >= m[d]) return -1;
+            ++rowptr[off + inv[ir] + 1];
+        }
+        off += m[d];
+    }
+    sysrow[batchCount] = off;
+    for (int_t g = 0; g < m_big; ++g) rowptr[g + 1] += rowptr[g];
+    std::vector<int> next(rowptr.begin(), rowptr.end() - 1);
+    off = 0;
+    for (int d = 0; d < batchCount; ++d) {      /* fill, columns ascending within a row */
+        NCformat *As = (NCformat *) ((SuperMatrix *) SparseMatrix_handles[d])->Store;
+        inv.assign(m[d], -1);
+        for (int i = 0; i < m[d]; ++i) inv[CpivPtr[d][RpivPtr[d][i]]] = i;
+        for (int jc = 0; jc < n[d]; ++jc)
+            for (int_t p = As->colptr[jc]; p < As->colptr[jc + 1]; ++p) {
+                int k = next[off + inv[As->rowind[p]]]++;
+                col[k] = (int) (off + jc);
+                idx[k] = (int) p;
+            }
+        off += m[d];
+    }
+
+    size_t nv = (size_t) m_big * nrhs, ns = (size_t) batchCount * nrhs;
+    gpuErrchk(gpuMalloc(&ctx->d_ir_rowptr, sizeof(int) * ((size_t) m_big + 1)));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_col, sizeof(int) * (size_t) SUPERLU_MAX(nnz_all, 1)));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_idx, sizeof(int) * (size_t) SUPERLU_MAX(nnz_all, 1)));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_sysrow, sizeof(int_t) * ((size_t) batchCount + 1)));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_r, sizeof(double) * nv));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_r2, sizeof(double) * nv));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_xn, sizeof(double) * nv));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_berr, sizeof(double) * ns));
+    gpuErrchk(gpuMalloc(&ctx->d_ir_acc, sizeof(int) * ns));
+    gpuErrchk(gpuMemcpy(ctx->d_ir_rowptr, rowptr.data(), sizeof(int) * ((size_t) m_big + 1), gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_ir_col, col.data(), sizeof(int) * (size_t) nnz_all, gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_ir_idx, idx.data(), sizeof(int) * (size_t) nnz_all, gpuMemcpyHostToDevice));
+    gpuErrchk(gpuMemcpy(ctx->d_ir_sysrow, sysrow.data(), sizeof(int_t) * ((size_t) batchCount + 1), gpuMemcpyHostToDevice));
+#ifdef HAVE_CUDA
+    if (cudaHostAlloc((void**)&ctx->h_ir_berr, sizeof(double) * ns, cudaHostAllocDefault) != cudaSuccess) {
+        cudaGetLastError(); ctx->h_ir_berr = (double *) malloc(sizeof(double) * ns);
+    }
+#else
+    ctx->h_ir_berr = (double *) malloc(sizeof(double) * ns);
+#endif
+    for (size_t i = 0; i < ns; ++i) ctx->h_ir_berr[i] = -1.0;
+    ctx->ir_ready = 1;
+    return 0;
+}
+
+/* Batched SpMV on the stream: y = b - A x (resid) or y = A x, x and y stacked double vectors (m_big per right-hand
+   side), A and b where the caller keeps them (the per-system pointers must have been sent: [sd]batchDevResSendAptrs,
+   [sd]vbatch_fast_send_ptrs). */
+template<class CTX, class T, class U>
+int vb_spmv(CTX *ctx, int nrhs, int resid, const double *d_xs, double *d_ys, void *stream)
+{
+    TBatchFactorizeWorkspace<T> *ws = (TBatchFactorizeWorkspace<T> *) ctx->LUstruct.batch_dev;
+    if (!ctx->ir_ready || !ws || !ws->d_Aptrs) return -1;
+    int nthreads = 256;
+    int64_t nblocks = ((int64_t) ctx->m_big * nrhs + nthreads - 1) / nthreads;
+    vbatchSpmvKernel<U><<<(unsigned) nblocks, nthreads, 0, (gpuStream_t) stream>>>(ctx->m_big, nrhs, resid, ctx->d_ir_rowptr, ctx->d_ir_col,
+        ctx->d_ir_idx, ctx->d_rowsys, ctx->d_rowloc, (U* const*) ws->d_Aptrs, (U* const*) ctx->d_RHSptrs, ctx->d_ldRHS, d_xs, d_ys);
+    gpuErrchk(gpuGetLastError());
+    return 0;
+}
+
+/* After a solve (first != 0) or a correction solve: candidate x, its residual (the batched SpMV), its backward
+   error and the per-system decision, then the accepted candidates into the caller's X. */
+template<class CTX, class T, class U>
+int vb_ir_update(CTX *ctx, int nrhs, int first, const T *d_x, void *stream)
+{
+    gpuStream_t st = (gpuStream_t) stream;
+    int nthreads = 256, nsys = ctx->batchCount;
+    int64_t nblocks = ((int64_t) ctx->m_big * nrhs + nthreads - 1) / nthreads;
+    vbatchIRUpdateKernel<T, U><<<(unsigned) nblocks, nthreads, 0, st>>>(ctx->m_big, nrhs, first, ctx->d_fout_s, ctx->d_rowsys, ctx->d_rowloc,
+        ctx->d_cscale, (U* const*) ctx->d_Xptrs, ctx->d_ldX, d_x, ctx->d_ir_xn);
+    if (vb_spmv<CTX, T, U>(ctx, nrhs, 1, ctx->d_ir_xn, ctx->d_ir_r2, stream)) return -1;
+    vbatchIRNormKernel<U><<<(unsigned) (nsys * nrhs), VBATCH_IR_NT, 0, st>>>(nsys, ctx->m_big, first, ctx->d_ir_sysrow, (U* const*) ctx->d_RHSptrs,
+        ctx->d_ldRHS, ctx->d_ir_r2, ctx->d_ir_berr, ctx->d_ir_acc);
+    vbatchIRAcceptKernel<U><<<(unsigned) nblocks, nthreads, 0, st>>>(ctx->m_big, nrhs, nsys, ctx->d_ir_acc, ctx->d_rowsys, ctx->d_rowloc,
+        (U* const*) ctx->d_Xptrs, ctx->d_ldX, ctx->d_ir_xn, ctx->d_ir_r2, ctx->d_ir_r);
+    gpuErrchk(gpuGetLastError());
+    return 0;
+}
+
+/* The current residual as the right-hand side of the next correction solve. */
+template<class CTX, class T>
+int vb_ir_stack(CTX *ctx, T *d_x, void *stream)
+{
+    int nthreads = 256;
+    int64_t nblocks = ((int64_t) ctx->fast_xlen + nthreads - 1) / nthreads;
+    vbatchIRStackKernel<T><<<(unsigned) nblocks, nthreads, 0, (gpuStream_t) stream>>>(ctx->fast_xlen, ctx->m_big, ctx->batchCount, ctx->d_fin_g,
+        ctx->d_fin_j, ctx->d_rowsys, ctx->d_rscale, ctx->d_ir_acc, ctx->d_ir_r, d_x);
+    gpuErrchk(gpuGetLastError());
+    return 0;
+}
+
+/* The backward errors to the pinned host array h_ir_berr[d + k*batchCount] (valid after the stream is synchronized). */
+template<class CTX>
+int vb_ir_fetch(CTX *ctx, int nrhs, void *stream)
+{
+    gpuErrchk(gpuMemcpyAsync(ctx->h_ir_berr, ctx->d_ir_berr, sizeof(double) * (size_t) ctx->batchCount * nrhs,
+                             gpuMemcpyDeviceToHost, (gpuStream_t) stream));
+    return 0;
+}
+
+extern "C" {
+
+void dvbatch_ir_free(dvbatch_ctx_t *ctx) { vb_ir_free(ctx); }
+int dvbatch_ir_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int *n, handle_t *SparseMatrix_handles, int **RpivPtr, int **CpivPtr)
+{ return vb_ir_setup(ctx, batchCount, m, n, SparseMatrix_handles, RpivPtr, CpivPtr); }
+int dvbatch_spmv(dvbatch_ctx_t *ctx, int nrhs, int resid, const double *d_xs, double *d_ys, void *stream)
+{ return vb_spmv<dvbatch_ctx_t, double, double>(ctx, nrhs, resid, d_xs, d_ys, stream); }
+int dvbatch_ir_update(dvbatch_ctx_t *ctx, int nrhs, int first, const double *d_x, void *stream)
+{ return vb_ir_update<dvbatch_ctx_t, double, double>(ctx, nrhs, first, d_x, stream); }
+int dvbatch_ir_stack(dvbatch_ctx_t *ctx, double *d_x, void *stream) { return vb_ir_stack<dvbatch_ctx_t, double>(ctx, d_x, stream); }
+int dvbatch_ir_fetch(dvbatch_ctx_t *ctx, int nrhs, void *stream) { return vb_ir_fetch(ctx, nrhs, stream); }
+
+void svbatch_ir_free(svbatch_ctx_t *ctx) { vb_ir_free(ctx); }
+int svbatch_ir_setup(svbatch_ctx_t *ctx, int batchCount, int *m, int *n, handle_t *SparseMatrix_handles, int **RpivPtr, int **CpivPtr)
+{ return vb_ir_setup(ctx, batchCount, m, n, SparseMatrix_handles, RpivPtr, CpivPtr); }
+int svbatch_spmv(svbatch_ctx_t *ctx, int nrhs, int resid, const double *d_xs, double *d_ys, void *stream)
+{
+    return ctx->wide ? vb_spmv<svbatch_ctx_t, float, double>(ctx, nrhs, resid, d_xs, d_ys, stream)
+                     : vb_spmv<svbatch_ctx_t, float, float>(ctx, nrhs, resid, d_xs, d_ys, stream);
+}
+int svbatch_ir_update(svbatch_ctx_t *ctx, int nrhs, int first, const float *d_x, void *stream)
+{
+    return ctx->wide ? vb_ir_update<svbatch_ctx_t, float, double>(ctx, nrhs, first, d_x, stream)
+                     : vb_ir_update<svbatch_ctx_t, float, float>(ctx, nrhs, first, d_x, stream);
+}
+int svbatch_ir_stack(svbatch_ctx_t *ctx, float *d_x, void *stream) { return vb_ir_stack<svbatch_ctx_t, float>(ctx, d_x, stream); }
+int svbatch_ir_fetch(svbatch_ctx_t *ctx, int nrhs, void *stream) { return vb_ir_fetch(ctx, nrhs, stream); }
+
+} /* extern "C" */
 
 extern "C" {
 //single   
@@ -1830,6 +2244,41 @@ int dbatchDevResSolveRefresh(dBatchFactorizeWorkspace* ws, dLUstruct_t *LUstruct
 {
     return batchDevResSolveRefreshT<double>(ws, LUstruct, nsupers, npcol, mycol);
 }
+
+/* single precision: the same A-side interface; with wide != 0 the caller's device values are double */
+int sbatchDevResSetupA(sBatchFactorizeWorkspace* ws, int nsys, int_t nnz2, const int64_t *posmap,
+                       const double *scale2, const int *ent_sys, const int *ent_idx, double anorm)
+{
+    return batchDevResSetupAT<float>(ws, nsys, nnz2, posmap, scale2, ent_sys, ent_idx, anorm);
+}
+void sbatchDevResSetWide(sBatchFactorizeWorkspace* ws, int wide) { if (ws) ws->a_wide = wide; }
+int sbatchDevResRefillA(sBatchFactorizeWorkspace* ws, int from_device, float **Aptrs, const int *nnzd)
+{
+    return batchDevResRefillAT<float>(ws, from_device, Aptrs, nnzd);
+}
+int sbatchDevResRescaleA(sBatchFactorizeWorkspace* ws, const double *scale2, int_t nnz2)
+{
+    return batchDevResRescaleAT<float>(ws, scale2, nnz2);
+}
+int sbatchDevResGatherA(sBatchFactorizeWorkspace* ws, int from_device, float **Aptrs, float **host_cat)
+{
+    return batchDevResGatherAT<float>(ws, from_device, Aptrs, host_cat);
+}
+int sbatchDevResAReady(sBatchFactorizeWorkspace* ws) { return ws && ws->d_map2 != nullptr; }
+int sbatchDevResAPrefilled(sBatchFactorizeWorkspace* ws)
+{
+    int f = ws ? ws->a_prefilled : 0;
+    if (ws) ws->a_prefilled = 0;
+    return f;
+}
+double sbatchDevResAnorm(sBatchFactorizeWorkspace* ws) { return ws ? ws->anorm_cache : 0.0; }
+void *sbatchDevResStream(sBatchFactorizeWorkspace* ws) { return ws ? (void *) ws->stream : NULL; }
+void sbatchDevResSetFlags(sBatchFactorizeWorkspace* ws, int defer_info, int capturing)
+{
+    if (ws) { ws->defer_info = defer_info; ws->capturing = capturing; }
+}
+int sbatchDevResInfoMax(sBatchFactorizeWorkspace* ws) { return (ws && ws->h_info_max) ? (int) *ws->h_info_max : 0; }
+int sbatchDevResSendAptrs(sBatchFactorizeWorkspace* ws, float **Aptrs) { return batchDevResSendAptrsT<float>(ws, Aptrs); }
 
 zBatchFactorizeWorkspace* zgetBatchFactorizeWorkspaceEx(
     int_t nsupers, int_t ldt, ztrf3Dpartition_t *trf3Dpartition, zLUstruct_t *LUstruct,

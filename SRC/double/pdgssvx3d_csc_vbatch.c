@@ -223,23 +223,53 @@ static int dvbatch_graph_on(void)
     return on;
 }
 
+/* Refinement steps of the device path (SLU_BATCH_IR_STEPS, default 2) when
+   options->IterRefine asks for refinement.  The count is fixed, since nothing
+   is decided on the host: each step is one batched SpMV and one solve, and a
+   system whose correction does not lower its backward error keeps its
+   solution and stops (see dvbatch_ir_update). */
+static int dvbatch_ir_steps(superlu_dist_options_t *options)
+{
+    static int steps = -1;
+    if ( options->IterRefine == NOREFINE ) return 0;
+    if ( steps < 0 ) { const char *e = getenv("SLU_BATCH_IR_STEPS"); steps = e ? atoi(e) : 2; if ( steps < 0 ) steps = 0; }
+    return steps;
+}
+
+/* Gather in, triangular solves, gather out, all on the stream; with ir > 0
+   the solution is refined on the device ir times and the backward errors go
+   to ctx->h_ir_berr (valid once the stream is synchronized). */
+static void dvbatch_fast_solve_seq(dvbatch_ctx_t *ctx, int nrhs, int ir, void *stream)
+{
+    double *d_x = ctx->SOLVEstruct.d_x;
+    dvbatch_fast_stack(ctx, d_x, stream);
+    pdgstrs3d_gpu_fast_solve(&(ctx->options_big), ctx->n_big, &(ctx->LUstruct), &(ctx->SOLVEstruct), &(ctx->grid), nrhs, stream);
+    if ( ir <= 0 ) { dvbatch_fast_unstack(ctx, nrhs, d_x, stream); return; }
+    if ( dvbatch_ir_update(ctx, nrhs, 1, d_x, stream) ) ABORT("device refinement: the A-side pointers are not set up");
+    for (int it = 0; it < ir; ++it) {
+	dvbatch_ir_stack(ctx, d_x, stream);
+	pdgstrs3d_gpu_fast_solve(&(ctx->options_big), ctx->n_big, &(ctx->LUstruct), &(ctx->SOLVEstruct), &(ctx->grid), nrhs, stream);
+	dvbatch_ir_update(ctx, nrhs, 0, d_x, stream);
+    }
+    dvbatch_ir_fetch(ctx, nrhs, stream);
+}
+
 /* The device work of a fast reuse call, in order: refill of the factors from
    the caller's device values, factorization and solve refresh inside
    pdgssvx3d (nrhs = 0), then the gather in, the triangular solves and the
-   gather out, all on the workspace stream.  Run eagerly, with one
+   gather out (with ir refinement steps in between), all on the workspace
+   stream.  Run eagerly, with one
    synchronization at the end, or under stream capture, where nothing
    executes until the graph is launched. */
 static void dvbatch_reuse_run(dvbatch_ctx_t *ctx, dBatchFactorize_Handle devws, int fastA, double **Aptrs, const int *nnz,
-			      int nrhs, SuperLUStat_t *stat, int *info, void *stream, int capturing, double *t_solve)
+			      int nrhs, int ir, SuperLUStat_t *stat, int *info, void *stream, int capturing, double *t_solve)
 {
     if ( fastA ) dbatchDevResRefillA(devws, 1, Aptrs, nnz);
     pdgssvx3d(&(ctx->options_big), &(ctx->A_big), &(ctx->ScalePermstruct), ctx->d_b, ctx->m_big, 0, &(ctx->grid),
 	      &(ctx->LUstruct), &(ctx->SOLVEstruct), ctx->berr, stat, info);
     if ( *info ) return;
     double t0 = SuperLU_timer_();
-    dvbatch_fast_stack(ctx, ctx->SOLVEstruct.d_x, stream);
-    pdgstrs3d_gpu_fast_solve(&(ctx->options_big), ctx->n_big, &(ctx->LUstruct), &(ctx->SOLVEstruct), &(ctx->grid), nrhs, stream);
-    dvbatch_fast_unstack(ctx, nrhs, ctx->SOLVEstruct.d_x, stream);
+    dvbatch_fast_solve_seq(ctx, nrhs, ir, stream);
     if ( !capturing ) checkGPU(gpuStreamSynchronize((gpuStream_t) stream));   /* the one synchronization of the call */
     *t_solve = SuperLU_timer_() - t0;
 }
@@ -247,7 +277,7 @@ static void dvbatch_reuse_run(dvbatch_ctx_t *ctx, dBatchFactorize_Handle devws, 
 /* Right after an eager run: record the same sequence, replay it and keep the
    graph if the replay reproduces the eager solution. */
 static void dvbatch_graph_capture(dvbatch_ctx_t *ctx, dBatchFactorize_Handle devws, int fastA, double **Aptrs, const int *nnz,
-				  int batchCount, double **Xptr, int *ldX, int *m, int nrhs, SuperLUStat_t *stat, void *stream)
+				  int batchCount, double **Xptr, int *ldX, int *m, int nrhs, int ir, SuperLUStat_t *stat, void *stream)
 {
     int d, i, k, info2 = 0, ok;
     double tdummy, t0 = SuperLU_timer_(), t1 = 0.0, t2 = 0.0;
@@ -257,10 +287,15 @@ static void dvbatch_graph_capture(dvbatch_ctx_t *ctx, dBatchFactorize_Handle dev
 	xref[d] = doubleMalloc_dist(len);
 	checkGPU(gpuMemcpy(xref[d], Xptr[d], len * sizeof(double), gpuMemcpyDeviceToHost));
     }
+    /* backward errors of the eager run (refinement on): the replay is also
+       accepted when it refines every system as far, see below */
+    double berr_eager = 0.0, berr_replay = 0.0;
+    if ( ir > 0 )
+	for (i = 0; i < (int_t) batchCount * nrhs; ++i) if ( !(ctx->h_ir_berr[i] <= berr_eager) ) berr_eager = ctx->h_ir_berr[i];
     dbatchDevResSetFlags(devws, 1, 1);
     ok = (dvbatch_graph_begin(stream) == 0);
     if ( ok ) {
-	dvbatch_reuse_run(ctx, devws, fastA, Aptrs, nnz, nrhs, stat, &info2, stream, 1, &tdummy);
+	dvbatch_reuse_run(ctx, devws, fastA, Aptrs, nnz, nrhs, ir, stat, &info2, stream, 1, &tdummy);
 	ok = (dvbatch_graph_end(stream, &ctx->graph_exec) == 0) && info2 == 0;
     }
     dbatchDevResSetFlags(devws, 1, 0);
@@ -281,8 +316,22 @@ static void dvbatch_graph_capture(dvbatch_ctx_t *ctx, dBatchFactorize_Handle dev
 		}
 	    SUPERLU_FREE(xg);
 	}
+	/* With refinement the two solutions agree in backward error, not
+	   entrywise: each is refined to its own rounding, and they differ by
+	   that times the conditioning.  The replay then passes when its
+	   backward errors are as small as the eager run's. */
+	int berr_ok = 0;
+	if ( ir > 0 ) {
+	    for (i = 0; i < (int_t) batchCount * nrhs; ++i) if ( !(ctx->h_ir_berr[i] <= berr_replay) ) berr_replay = ctx->h_ir_berr[i];
+	    berr_ok = (berr_replay <= 4.0 * berr_eager + 1e-14) && maxdiff == maxdiff && maxabs < 1e300;
+	}
+	if ( berr_ok && !(maxdiff <= 1e-4 * maxabs) ) {
+	    ctx->graph_state = 1; ctx->graph_nrhs = nrhs; ctx->graph_batch = batchCount; ctx->graph_ir = ir;
+	    printf("[graph] enabled: replay refines as far as the eager run (max backward error %.3e vs %.3e; max |diff| %.3e, max |x| %.3e); replay %.3f ms, capture %.1f ms\n",
+		   berr_replay, berr_eager, maxdiff, maxabs, 1e3 * (t2 - t1), 1e3 * (t1 - t0));
+	} else
 	if ( maxdiff <= 1e-4 * maxabs ) {   /* same kernels, atomics order only: see the fast-solve check */
-	    ctx->graph_state = 1; ctx->graph_nrhs = nrhs; ctx->graph_batch = batchCount;
+	    ctx->graph_state = 1; ctx->graph_nrhs = nrhs; ctx->graph_batch = batchCount; ctx->graph_ir = ir;
 	    printf("[graph] enabled: replay matches the eager run to %.3e (max |x| %.3e); replay %.3f ms, capture %.1f ms\n",
 		   maxdiff, maxabs, 1e3 * (t2 - t1), 1e3 * (t1 - t0));
 	} else {
@@ -624,9 +673,15 @@ pdgssvx3d_csc_vbatch(
        maps built on the DOFACT call, and per-level solve launches
        (SLU_SOLVE_LEVELS); the regular path otherwise. */
     int fast = 0;
+    int ir = 0;           /* refinement steps done on the device by this call */
+    int ir_done = 0;      /* ctx->h_ir_berr holds this call's backward errors */
 #if defined(GPU_ACC) && defined(HAVE_MAGMA)
-    fast = (reuse && gpures && ctx->fast_xlen > 0 && options->IterRefine == NOREFINE &&
+    /* Refinement on the fast path needs the batched SpMV: its structure
+       (built on the DOFACT call) and the caller's values on the device. */
+    fast = (reuse && gpures && ctx->fast_xlen > 0 &&
+	    (options->IterRefine == NOREFINE || (ctx->ir_ready && fastA)) &&
 	    get_solve_levels() && ctx->LUstruct.Llu != NULL && ctx->LUstruct.Llu->nlevels > 0);
+    if ( fast ) ir = dvbatch_ir_steps(options);
 #endif
     int64_t *posmap = NULL; double *scale2 = NULL; int *ent_sys = NULL, *ent_idx = NULL;
     double **user_nzval = NULL;   /* GPURES: the caller's device value pointers, swapped out for host copies on the DOFACT call */
@@ -950,7 +1005,9 @@ pdgssvx3d_csc_vbatch(
        permutations are applied per matrix above). */
     ctx->options_big.Fact = reuse ? Fact : DOFACT;
     ctx->options_big.ReplaceTinyPivot = options->ReplaceTinyPivot;
-    ctx->options_big.IterRefine = options->IterRefine;
+    /* GPU-resident data: pdgssvx3d does not refine (A_big is not kept on the
+       host); refinement is done here on the device, on the fast path. */
+    ctx->options_big.IterRefine = gpures ? NOREFINE : options->IterRefine;
     ctx->options_big.UseGMRES = options->UseGMRES;
     ctx->options_big.Trans = options->Trans;
     ctx->options_big.PrintStat = options->PrintStat;
@@ -976,7 +1033,7 @@ pdgssvx3d_csc_vbatch(
 	   (the call synchronizes once, at its end). */
 	void *stream = dbatchDevResStream(devws);
 	int graph_on = fastA && dvbatch_graph_on();
-	if ( ctx->graph_state == 1 && (!graph_on || ctx->graph_nrhs != nrhs || ctx->graph_batch != batchCount) ) {
+	if ( ctx->graph_state == 1 && (!graph_on || ctx->graph_nrhs != nrhs || ctx->graph_batch != batchCount || ctx->graph_ir != ir) ) {
 	    dvbatch_graph_free(&ctx->graph_exec); ctx->graph_state = 0;
 	}
 	/* the per-system pointer arrays: synchronous copies when they changed,
@@ -990,10 +1047,11 @@ pdgssvx3d_csc_vbatch(
 	    *info = 0;
 	    tv_phase[5] = SuperLU_timer_() - tg0;
 	} else {
-	    dvbatch_reuse_run(ctx, devws, fastA, Aptrs, nnz, nrhs, stat, info, stream, 0, &tv_phase[5]);
+	    dvbatch_reuse_run(ctx, devws, fastA, Aptrs, nnz, nrhs, ir, stat, info, stream, 0, &tv_phase[5]);
 	    if ( graph_on && ctx->graph_state == 0 && *info == 0 )
-		dvbatch_graph_capture(ctx, devws, fastA, Aptrs, nnz, batchCount, Xptr, ldX, m, nrhs, stat, stream);
+		dvbatch_graph_capture(ctx, devws, fastA, Aptrs, nnz, batchCount, Xptr, ldX, m, nrhs, ir, stat, stream);
 	}
+	ir_done = (ir > 0 && *info == 0);
 	printf("Factor info = 0 max_info = %d\n", dbatchDevResInfoMax(devws));
 	dbatchDevResSetFlags(devws, 0, 0);
 	if ( Aptrs ) { SUPERLU_FREE(Aptrs); Aptrs = NULL; }
@@ -1099,6 +1157,26 @@ pdgssvx3d_csc_vbatch(
 		    checkGPU(gpuMemcpy(Xptr[d], xref[d], sizeof(double) * (size_t) ldX[d] * nrhs, gpuMemcpyHostToDevice));
 	    } else {
 		printf("[fast solve] enabled: matches the regular path to %.3e (max |x| %.3e)\n", maxdiff, maxabs);
+		    /* Refinement asked for: build the batched SpMV structure and
+		       refine this call's solution on the device as well. */
+		    dBatchFactorize_Handle ws0 = (dBatchFactorize_Handle) ctx->LUstruct.batch_dev;
+		    if ( options->IterRefine != NOREFINE && ws0 && dbatchDevResAReady(ws0) ) {
+			if ( dvbatch_ir_setup(ctx, batchCount, m, n, SparseMatrix_handles, RpivPtr, CpivPtr) == 0 ) {
+			    double **Ap0 = (double **) SUPERLU_MALLOC(batchCount * sizeof(double *));
+			    for (d = 0; d < batchCount; ++d)
+				Ap0[d] = (double *) ((NCformat *) ((SuperMatrix *) SparseMatrix_handles[d])->Store)->nzval;
+			    dbatchDevResSendAptrs(ws0, Ap0);
+			    SUPERLU_FREE(Ap0);
+			    ir = dvbatch_ir_steps(options);
+			    if ( ir > 0 ) {
+				dvbatch_fast_solve_seq(ctx, nrhs, ir, stream);
+				checkGPU(gpuStreamSynchronize((gpuStream_t) stream));
+				ir_done = 1;
+			    }
+			} else {
+			    printf("[device IR] structure setup failed: no refinement\n");
+			}
+		    }
 	    }
 	    for (d = 0; d < batchCount; ++d) SUPERLU_FREE(xref[d]);
 	    SUPERLU_FREE(xref);
@@ -1109,6 +1187,26 @@ pdgssvx3d_csc_vbatch(
     }
 #endif
 #endif
+    if ( gpures && ir_done ) {
+	/* backward errors of the device refinement, ||b - A x||_inf / ||b||_inf */
+#if defined(GPU_ACC) && defined(HAVE_MAGMA)
+	double bmax = 0.0;
+	for (d = 0; d < batchCount; ++d)
+	    for (k = 0; k < nrhs; ++k) {
+		Berrs[d][k] = ctx->h_ir_berr[d + (size_t) k * batchCount];
+		if ( !(Berrs[d][k] <= bmax) ) bmax = Berrs[d][k];
+	    }
+#if ( PRNTlevel >= 1 )
+	printf("[device IR] %d refinement step(s): max backward error %.3e\n", ir, bmax);
+#endif
+#endif
+    } else if ( gpures && options->IterRefine != NOREFINE ) {
+	static int warned = 0;
+	if ( !warned ) {
+	    warned = 1;
+	    printf("[device IR] IterRefine is set, but the fast GPU-resident path is not available on this call: no refinement\n");
+	}
+    }
     for (d = 0; d < (gpures ? 0 : batchCount); ++d) {
 
 	A = (SuperMatrix *) SparseMatrix_handles[d];

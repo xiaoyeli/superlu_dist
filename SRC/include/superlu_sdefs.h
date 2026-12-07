@@ -491,6 +491,26 @@ typedef struct {
     void     *graph_exec;
     int       graph_state;  /* 0 none yet, 1 ready, -1 off (capture failed or replay differed) */
     int       graph_nrhs, graph_batch;
+    int       graph_ir;     /* refinement steps the graph was captured with */
+    /* Mixed precision (psgssvx3d_csc_vbatch_d2): the caller's device arrays
+       (values, right-hand sides, solutions) are double; the pointer arrays
+       above then hold double pointers. */
+    int       wide;
+    /* Iterative refinement on the device (fast path): the batch's CSR
+       structure in the caller's original ordering, over the stacked rows;
+       values are read through the caller's per-system pointers.  The
+       residual and the candidate solution are double in every case. */
+    int       ir_ready;
+    int      *d_ir_rowptr;  /* m_big+1 */
+    int      *d_ir_col;     /* stacked column of each entry */
+    int      *d_ir_idx;     /* position of each entry in its system's nzval */
+    int_t    *d_ir_sysrow;  /* first stacked row of each system, batchCount+1 */
+    double   *d_ir_r;       /* residual of the accepted solution, m_big*nrhs */
+    double   *d_ir_r2;      /* residual of the candidate */
+    double   *d_ir_xn;      /* candidate solution, stacked */
+    double   *d_ir_berr;    /* ||b - A x||_inf / ||b||_inf per (system, rhs), batchCount*nrhs */
+    int      *d_ir_acc;     /* last candidate accepted, per (system, rhs) */
+    double   *h_ir_berr;    /* pinned host copy of d_ir_berr */
 } svbatch_ctx_t;
 
 /*==== For 3D code ====*/
@@ -1850,6 +1870,18 @@ extern int psgssvx3d_csc_vbatch(
         gridinfo3d_t *grid3d, SuperLUStat_t *stat, int *info
         //DeviceContext context /* device context including queues, events, dependencies */
         );
+/* Mixed precision: single-precision factorization and solves of a batch whose
+   values (the nzval of every handle, Dtype SLU_D), right-hand sides and
+   solutions are DOUBLE device arrays (options->GPURES == YES is required),
+   refined on the device with double-precision residuals.  The scalings and
+   the backward errors stay float; the state in F[0] is released with
+   svbatch_free(). */
+extern int psgssvx3d_csc_vbatch_d2(
+    superlu_dist_options_t *options, int batchCount, int *m, int *n, int *nnz, int nrhs,
+    handle_t *SparseMatrix_handles, double **RHSptr, int *ldRHS,
+    float **ReqPtr, float **CeqPtr, int **RpivPtr, int **CpivPtr, DiagScale_t *DiagScale,
+    handle_t *F, double **Xptr, int *ldX, float **Berrs,
+    gridinfo3d_t *grid3d, SuperLUStat_t *stat, int *info);
 /* Release the batch state held in F[0] by psgssvx3d_csc_vbatch(). */
 extern void svbatch_free(handle_t *F);
 extern int sequil_vbatch(

@@ -134,6 +134,44 @@ extern "C"
     extern int sbatchDevResSolveSetup(sBatchFactorize_Handle ws, const int64_t *umap_host, int64_t ucnt);
     extern int sbatchDevResSolveReady(sBatchFactorize_Handle ws);
     extern int sbatchDevResSolveRefresh(sBatchFactorize_Handle ws, sLUstruct_t *LUstruct, int_t nsupers, int npcol, int mycol);
+    /* The device-resident A/RHS/solution path, as in double; with svbatch_ctx_t.wide the caller's arrays are double. */
+    extern int  sbatchDevResSetupA(sBatchFactorize_Handle ws, int nsys, int_t nnz2, const int64_t *posmap,
+                                   const double *scale2, const int *ent_sys, const int *ent_idx, double anorm);
+    extern int  sbatchDevResRefillA(sBatchFactorize_Handle ws, int from_device, float **Aptrs, const int *nnzd);
+    extern int  sbatchDevResRescaleA(sBatchFactorize_Handle ws, const double *scale2, int_t nnz2);
+    extern int  sbatchDevResGatherA(sBatchFactorize_Handle ws, int from_device, float **Aptrs, float **host_cat);
+    extern int  sbatchDevResAReady(sBatchFactorize_Handle ws);
+    extern int  sbatchDevResAPrefilled(sBatchFactorize_Handle ws);   /* returns and clears the flag */
+    extern double sbatchDevResAnorm(sBatchFactorize_Handle ws);
+    /* GPU-resident RHS/solution for the batched interface (options->GPURES). */
+    extern int  svbatch_gpures_setup(svbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr,
+                                     float **ReqPtr, float **CeqPtr, DiagScale_t *DiagScale);
+    extern int  svbatch_gpures_stack(svbatch_ctx_t *ctx, int batchCount, float **RHSptr, int *ldRHS, int nrhs);
+    extern int  svbatch_gpures_unstack(svbatch_ctx_t *ctx, int batchCount, float **Xptr, int *ldX, int nrhs);
+    extern void svbatch_gpures_free(svbatch_ctx_t *ctx);
+    extern int  svbatch_gpures_rescale(svbatch_ctx_t *ctx, int batchCount, int *m, float **ReqPtr, float **CeqPtr, DiagScale_t *DiagScale);
+    extern int  svbatch_fast_setup(svbatch_ctx_t *ctx, int batchCount, int *m, int **RpivPtr, int **CpivPtr, int nrhs,
+                                   const int_t *fast_in, const int_t *fast_out, int_t xlen);
+    extern int  svbatch_fast_send_ptrs(svbatch_ctx_t *ctx, int batchCount, float **RHSptr, int *ldRHS, float **Xptr, int *ldX);
+    extern int  svbatch_fast_stack(svbatch_ctx_t *ctx, float *d_x, void *stream);
+    extern int  svbatch_fast_unstack(svbatch_ctx_t *ctx, int nrhs, const float *d_x, void *stream);
+    extern int  svbatch_graph_begin(void *stream);
+    extern int  svbatch_graph_end(void *stream, void **exec);
+    extern int  svbatch_graph_launch(void *exec, void *stream);
+    extern void svbatch_graph_free(void **exec);
+    extern void *sbatchDevResStream(sBatchFactorize_Handle ws);
+    extern void sbatchDevResSetFlags(sBatchFactorize_Handle ws, int defer_info, int capturing);
+    extern int  sbatchDevResInfoMax(sBatchFactorize_Handle ws);
+    extern int  sbatchDevResSendAptrs(sBatchFactorize_Handle ws, float **Aptrs);
+    /* Iterative refinement on the device for the batched fast path; svbatch_spmv is the batched SpMV. */
+    extern int  svbatch_ir_setup(svbatch_ctx_t *ctx, int batchCount, int *m, int *n, handle_t *SparseMatrix_handles,
+                                 int **RpivPtr, int **CpivPtr);
+    extern void svbatch_ir_free(svbatch_ctx_t *ctx);
+    extern int  svbatch_spmv(svbatch_ctx_t *ctx, int nrhs, int resid, const double *d_xs, double *d_ys, void *stream);
+    extern int  svbatch_ir_update(svbatch_ctx_t *ctx, int nrhs, int first, const float *d_x, void *stream);
+    extern int  svbatch_ir_stack(svbatch_ctx_t *ctx, float *d_x, void *stream);
+    extern int  svbatch_ir_fetch(svbatch_ctx_t *ctx, int nrhs, void *stream);
+    extern void sbatchDevResSetWide(sBatchFactorize_Handle ws, int wide);   /* the caller's device values are double */
 
 struct dBatchFactorizeWorkspace;
 
@@ -198,6 +236,14 @@ struct dBatchFactorizeWorkspace;
     extern void dbatchDevResSetFlags(dBatchFactorize_Handle ws, int defer_info, int capturing);
     extern int  dbatchDevResInfoMax(dBatchFactorize_Handle ws);
     extern int  dbatchDevResSendAptrs(dBatchFactorize_Handle ws, double **Aptrs);
+    /* Iterative refinement on the device for the batched fast path; dvbatch_spmv is the batched SpMV. */
+    extern int  dvbatch_ir_setup(dvbatch_ctx_t *ctx, int batchCount, int *m, int *n, handle_t *SparseMatrix_handles,
+                                 int **RpivPtr, int **CpivPtr);
+    extern void dvbatch_ir_free(dvbatch_ctx_t *ctx);
+    extern int  dvbatch_spmv(dvbatch_ctx_t *ctx, int nrhs, int resid, const double *d_xs, double *d_ys, void *stream);
+    extern int  dvbatch_ir_update(dvbatch_ctx_t *ctx, int nrhs, int first, const double *d_x, void *stream);
+    extern int  dvbatch_ir_stack(dvbatch_ctx_t *ctx, double *d_x, void *stream);
+    extern int  dvbatch_ir_fetch(dvbatch_ctx_t *ctx, int nrhs, void *stream);
 
     // Double complex
     typedef struct zBatchFactorizeWorkspace* zBatchFactorize_Handle;

@@ -491,6 +491,21 @@ typedef struct {
     void     *graph_exec;
     int       graph_state;  /* 0 none yet, 1 ready, -1 off (capture failed or replay differed) */
     int       graph_nrhs, graph_batch;
+    int       graph_ir;     /* refinement steps the graph was captured with */
+    /* Iterative refinement on the device (fast path): the batch's CSR
+       structure in the caller's original ordering, over the stacked rows;
+       values are read through the caller's per-system pointers. */
+    int       ir_ready;
+    int      *d_ir_rowptr;  /* m_big+1 */
+    int      *d_ir_col;     /* stacked column of each entry */
+    int      *d_ir_idx;     /* position of each entry in its system's nzval */
+    int_t    *d_ir_sysrow;  /* first stacked row of each system, batchCount+1 */
+    double   *d_ir_r;       /* residual of the accepted solution, m_big*nrhs */
+    double   *d_ir_r2;      /* residual of the candidate */
+    double   *d_ir_xn;      /* candidate solution, stacked */
+    double   *d_ir_berr;    /* ||b - A x||_inf / ||b||_inf per (system, rhs), batchCount*nrhs */
+    int      *d_ir_acc;     /* last candidate accepted, per (system, rhs) */
+    double   *h_ir_berr;    /* pinned host copy of d_ir_berr */
 } dvbatch_ctx_t;
 
 /*==== For 3D code ====*/

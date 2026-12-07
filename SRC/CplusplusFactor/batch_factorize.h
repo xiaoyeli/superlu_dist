@@ -203,10 +203,11 @@ struct TBatchFactorizeWorkspace {
     double  *d_scale2 = nullptr;     // entry q -> R[i]*C[j]
     int     *d_ent_sys = nullptr;    // entry q -> system d
     int     *d_ent_idx = nullptr;    // entry q -> position in that system's nzval
-    double **d_Aptrs = nullptr;      // device copy of the per-system value pointers
-    double  *h_avals_cat = nullptr;  // pinned staging for host-side values
+    T      **d_Aptrs = nullptr;      // device copy of the per-system value pointers
+    T       *h_avals_cat = nullptr;  // pinned staging for host-side values
     int_t    nnz2 = 0;
     int      nsys = 0;
+    int      a_wide = 0;             // 1: the caller's device values (d_Aptrs) are double, whatever T is
     int      a_prefilled = 0;        // 1: the wrapper already refilled the device L/U
     double   anorm_cache = 0.0;
 
