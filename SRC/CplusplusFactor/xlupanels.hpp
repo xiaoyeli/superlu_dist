@@ -182,8 +182,9 @@ public:
                              SuperLUStat_t *stat, int *info);
 #endif /* HAVE_CUDA */
 
-#if defined(HAVE_HIP)
-    /* HIP equivalent of diagFactorCuSolver: factors the diagonal block on the
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
+    /* HIP equivalent of diagFactorCuSolver (also used on CUDA when
+       ReplaceTinyPivot == YES): factors the diagonal block on the
        GPU via a custom no-pivot LU kernel (diagBlkLU_kernel) with tiny/zero-
        pivot replacement, mirroring SuperLU's CPU xgstrf2.  rocsolver_*getrf_npvt
        is unsuitable: it divides by zero pivots and emits NaN on the
@@ -195,7 +196,7 @@ public:
                         threshPivValType<Ftype> thresh, int_t *xsup,
                         superlu_dist_options_t *options,
                         SuperLUStat_t *stat, int *info);
-#endif /* HAVE_HIP */
+#endif /* HAVE_HIP || HAVE_CUDA */
 
     Ftype *blkPtrGPU(int k)
     {

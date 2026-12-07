@@ -292,7 +292,10 @@ int_t xlpanel_t<T>::diagFactorCuSolver(int_t k,
 }
 #endif /* HAVE_CUDA */
 
-#if defined(HAVE_HIP)
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
+/* Also built for CUDA: cusolverDn*getrf without pivoting does no tiny-pivot
+   replacement and returns Inf/NaN on zero pivots, so the CUDA path uses this
+   kernel whenever options->ReplaceTinyPivot == YES (see dDFactPSolveGPU). */
 /* ---- device helpers for the diagonal-block LU kernel (self-contained) ---- */
 template <typename T> __device__ inline double dgf_sqnorm(const T &v);
 template <> __device__ inline double dgf_sqnorm<double>(const double &v) { return v * v; }
@@ -394,7 +397,7 @@ int_t xlpanel_t<T>::diagFactorGPU(int_t k,
     gpuErrchk(gpuStreamSynchronize(cuStream));
     return 0;
 }
-#endif /* HAVE_HIP */
+#endif /* HAVE_HIP || HAVE_CUDA */
 
 template <typename T>
 int_t xupanel_t<T>::panelSolveGPU(gpublasHandle_t handle, gpuStream_t cuStream,

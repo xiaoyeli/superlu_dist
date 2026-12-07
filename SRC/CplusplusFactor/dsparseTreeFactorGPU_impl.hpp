@@ -37,6 +37,13 @@ int_t xLUstruct_t<Ftype>::dDFactPSolveGPU(int_t k, int_t offset, diagFactBufs_ty
     {
 #ifdef HAVE_CUDA
         cusolverDnHandle_t cusolverH = A_gpu.cuSolveHandles[offset];
+        /* cuSolver's no-pivot getrf cannot replace tiny/zero pivots (it yields
+           Inf/NaN); honour ReplaceTinyPivot with the on-device kernel instead. */
+        if (options->ReplaceTinyPivot == YES)
+            lPanelVec[g2lCol(k)].diagFactorGPU(k, cuStream,
+                                               A_gpu.dFBufs[offset], ksupc,
+                                               thresh, xsup, options, stat, info);
+        else
         lPanelVec[g2lCol(k)].diagFactorCuSolver(k,
                                                 cusolverH, cuStream,
                                                 A_gpu.diagFactWork[offset], A_gpu.diagFactInfo[offset], // CPU pointers
@@ -111,6 +118,13 @@ int_t xLUstruct_t<Ftype>::dDFactPSolveGPU(int_t k, int_t handle_offset, int buff
     {
 #ifdef HAVE_CUDA
         cusolverDnHandle_t cusolverH = A_gpu.cuSolveHandles[handle_offset];
+        /* cuSolver's no-pivot getrf cannot replace tiny/zero pivots (it yields
+           Inf/NaN); honour ReplaceTinyPivot with the on-device kernel instead. */
+        if (options->ReplaceTinyPivot == YES)
+            lPanelVec[g2lCol(k)].diagFactorGPU(k, cuStream,
+                                               A_gpu.dFBufs[buffer_offset], ksupc,
+                                               thresh, xsup, options, stat, info);
+        else
         lPanelVec[g2lCol(k)].diagFactorCuSolver(k,
                                                 cusolverH, cuStream,
                                                 A_gpu.diagFactWork[handle_offset], A_gpu.diagFactInfo[handle_offset], // CPU pointers
