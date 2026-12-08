@@ -264,6 +264,35 @@ int_t xlpanel_t<T>::diagFactorPackDiagBlockGPU(int_t k,
     return 0;
 }
 
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
+/* Pivot status of the device diagonal-block factorizations, accumulated on the
+   device so that no supernode pays for a read-back:
+     acc[0]  number of replaced (tiny or zero) pivots,
+     acc[1]  smallest 1-based global column with an exactly zero pivot that was
+             not replaced on request (INT_MAX: none).
+   xLUstruct_t::pdgstrf3d resets them on entry and folds them into
+   stat->TinyPivots and *info on exit.  The two ints live for the life of the process. */
+inline int *slu_pivotAcc()
+{
+    static int *acc = nullptr;
+    if (!acc) gpuErrchk(gpuMalloc(&acc, 2 * sizeof(int)));
+    return acc;
+}
+inline void slu_pivotAccReset()
+{
+    int h[2] = {0, 2147483647};
+    gpuErrchk(gpuMemcpy(slu_pivotAcc(), h, 2 * sizeof(int), gpuMemcpyHostToDevice));
+}
+inline void slu_pivotAccFetch(int *tiny, int *zerocol)
+{
+    int h[2];
+    gpuErrchk(gpuMemcpy(h, slu_pivotAcc(), 2 * sizeof(int), gpuMemcpyDeviceToHost));
+    *tiny = h[0]; *zerocol = (h[1] == 2147483647) ? 0 : h[1];
+}
+template <typename T>
+__global__ void pivotDiagCheck_kernel(const T *A, int n, int lda, int colBase, int *acc);
+#endif
+
 #ifdef HAVE_CUDA
 template <typename T>
 int_t xlpanel_t<T>::diagFactorCuSolver(int_t k,
@@ -284,6 +313,8 @@ int_t xlpanel_t<T>::diagFactorCuSolver(int_t k,
 
     gpuCusolverErrchk(cusolverDnSetStream(cusolverH, cuStream));
     gpuCusolverErrchk(myCusolverGetrf<T>(cusolverH, kSupSize, kSupSize, val, LDA(), dWork, NULL, dInfo));
+    /* a zero pivot leaves Inf/NaN in the factors: report it as the CPU path does */
+    pivotDiagCheck_kernel<T><<<1, 256, 0, cuStream>>>(val, kSupSize, (int)LDA(), (int)xsup[k], slu_pivotAcc());
 
     gpuErrchk(gpuMemcpy2DAsync(dDiagBuf, dpitch, val, spitch,
                  width, height, gpuMemcpyDeviceToDevice, cuStream));
@@ -305,6 +336,17 @@ template <> __device__ inline double dgf_sqnorm<doublecomplex>(const doublecompl
 /* setDiagToThreshold equivalents, matching the host versions in
    luAuxStructTemplated.hpp (real: sign-preserving; complex: {thresh,0}). */
 template <typename T> __device__ inline void dgf_setThresh(T *p, double thresh);
+/* After a dense no-pivot getrf (which neither replaces nor reliably reports a
+   zero pivot when called without a pivot array): the first diagonal entry of
+   the factored block that is zero or not finite -> acc[1] (see slu_pivotAcc). */
+template <typename T>
+__global__ void pivotDiagCheck_kernel(const T *A, int n, int lda, int colBase, int *acc)
+{
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        double mag = dgf_sqnorm<T>(A[(size_t)i * lda + i]);
+        if (!(mag > 0.0) || mag > 1.7e308) atomicMin(&acc[1], colBase + i + 1);
+    }
+}
 template <> __device__ inline void dgf_setThresh<double>(double *p, double t) { *p = (*p < 0) ? -t : t; }
 template <> __device__ inline void dgf_setThresh<float>(float *p, double t) { *p = (*p < 0) ? -(float)t : (float)t; }
 template <> __device__ inline void dgf_setThresh<doublecomplex>(doublecomplex *p, double t) { p->r = t; p->i = 0.0; }
@@ -315,11 +357,12 @@ template <> __device__ inline void dgf_setThresh<doublecomplex>(doublecomplex *p
    set, tiny pivots |d|<thresh) with a thresholded value, exactly like
    xgstrf2 / SuperLU's CPU diagonal factorization.  This is required because
    rocsolver_*getrf_npvt divides by zero pivots and yields NaN, whereas the
-   CUDA cuSolver path tolerates them.  tinyCount (device int, may be NULL) is
-   atomically incremented for each replaced pivot. */
+   CUDA cuSolver path tolerates them.  acc (device, may be NULL; see
+   slu_pivotAcc) counts the replaced pivots and, with reportZero, records the
+   column colBase+j+1 of a zero pivot met without ReplaceTinyPivot. */
 template <typename T>
 __global__ void diagBlkLU_kernel(T *A, int n, int lda, double thresh,
-                                 int replaceTiny, int *tinyCount)
+                                 int replaceTiny, int *acc, int colBase, int reportZero)
 {
     int tid = threadIdx.x;
     int nt  = blockDim.x;
@@ -332,7 +375,10 @@ __global__ void diagBlkLU_kernel(T *A, int n, int lda, double thresh,
             if (mag == 0.0 || (replaceTiny && sqrt(mag) < thresh))
             {
                 dgf_setThresh<T>(pa, thresh);
-                if (tinyCount) atomicAdd(tinyCount, 1);
+                if (acc) {
+                    atomicAdd(&acc[0], 1);
+                    if (mag == 0.0 && !replaceTiny && reportZero) atomicMin(&acc[1], colBase + j + 1);
+                }
             }
         }
         __syncthreads();
@@ -389,7 +435,13 @@ int_t xlpanel_t<T>::diagFactorGPU(int_t k,
     int nThreads = kSupSize < 32 ? (kSupSize > 0 ? kSupSize * 8 : 1) : 256;
     if (nThreads > 256) nThreads = 256;
     diagBlkLU_kernel<T><<<1, nThreads, 0, cuStream>>>(
-        val, kSupSize, (int)LDA(), (double)thresh, replaceTiny, /*tinyCount=*/nullptr);
+        val, kSupSize, (int)LDA(), (double)thresh, replaceTiny, slu_pivotAcc(), (int)xsup[k],
+#ifdef HAVE_CUDA
+        1
+#else
+        0   /* HIP: zero pivots are replaced silently, as before */
+#endif
+        );
 
     /* D2D copy to dDiagBuf on the same stream — correctly ordered after the LU. */
     gpuErrchk(gpuMemcpy2DAsync(dDiagBuf, dpitch, val, spitch,

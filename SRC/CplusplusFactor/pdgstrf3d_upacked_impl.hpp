@@ -242,6 +242,9 @@ int_t xLUstruct_t<Ftype>::pdgstrf3d()
 	printf(".maxLvl %d\n", maxLvl);
 #endif
 	
+#if defined(HAVE_CUDA) || defined(HAVE_HIP)
+        if (superlu_acc_offload) slu_pivotAccReset();
+#endif
         SCT->pdgstrfTimer = SuperLU_timer_();
         // get environment variables ANC25D
         int useAnc25D = 0;
@@ -356,6 +359,16 @@ int_t xLUstruct_t<Ftype>::pdgstrf3d()
 #endif
 
 	// dfreeDiagFactBufsArr(maxLeafNodes, dFBufs); // called in LUstruct_v100 destructor
+
+#if defined(HAVE_CUDA) || defined(HAVE_HIP)
+        /* pivot status of the device diagonal-block factorizations */
+        if (superlu_acc_offload) {
+            int tiny = 0, zerocol = 0;
+            slu_pivotAccFetch(&tiny, &zerocol);
+            stat->TinyPivots += tiny;
+            if (zerocol > 0 && (*info == 0 || zerocol < *info)) *info = zerocol;
+        }
+#endif
 
         return 0;
 } /* pdgstrf3d */
