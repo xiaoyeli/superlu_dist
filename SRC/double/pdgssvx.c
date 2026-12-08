@@ -2355,6 +2355,15 @@ for (lk=0;lk<nsupers_j;++lk){
 	Llu->Unzval_bc_cnt = Unzval_bc_cnt;
 	Llu->Uindval_loc_bc_cnt = Uindval_loc_bc_cnt;
 
+	{   /* SLU_SOLVE_PROF: storage of the solve's data */
+	    const char *e = getenv("SLU_SOLVE_PROF");
+	    if ( e && atoi(e) && !grid->iam )
+		printf("[solve-prof] solve storage MB: U values %.1f (skyline nonzeros %.1f), U index %.1f + %.1f, L values %.1f, L index %.1f + %.1f, Linv %.1f, Uinv %.1f\n",
+		       8e-6 * Unzval_bc_cnt, 8e-6 * Unzval_br_cnt, 1e-6 * sizeof(int_t) * Ucolind_bc_cnt, 1e-6 * sizeof(int_t) * Uindval_loc_bc_cnt,
+		       8e-6 * Llu->Lnzval_bc_cnt, 1e-6 * sizeof(int_t) * Llu->Lrowind_bc_cnt, 1e-6 * sizeof(int_t) * Llu->Lindval_loc_bc_cnt,
+		       8e-6 * Llu->Linv_bc_cnt, 8e-6 * Llu->Uinv_bc_cnt);
+	}
+
 if (get_acc_solve()){
 	// checkGPU(gpuFree(Llu->d_Ucolind_bc_dat));
 	// checkGPU(gpuFree(Llu->d_Ucolind_bc_offset));

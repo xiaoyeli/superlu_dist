@@ -75,6 +75,27 @@ void dlsum_set_solve_levels(int *d_levlist, int_t *levlims, int nlev, int *levwa
 {
     g_solve_levlist = d_levlist; g_solve_levlims = levlims; g_solve_nlev = nlev; g_solve_levwarp = levwarp;
 }
+
+/* Row-parallel off-diagonal update for the tall block columns of a level:
+   levwarp[(1 + isU)*nlev + lvl] is the largest count of work items (rows times
+   segments of SOLVE_ROWS_SEG columns) of a block column of that level.
+   Returns the number of thread blocks per block column (grid y) or 0 for the
+   one-block-per-supernode update.  SLU_SOLVE_ROWS = minimum item count
+   (default 1024; -1 never). */
+#ifndef SOLVE_ROWS_SEG
+#define SOLVE_ROWS_SEG 32
+#endif
+static int solve_rows_chunks(int isU, int lvl, int w, int block_size)
+{
+    static long minr = -2;
+    if (minr == -2) { const char *e = getenv("SLU_SOLVE_ROWS"); minr = e ? atol(e) : 1024; }
+    if (minr < 0 || !g_solve_levwarp || g_solve_nlev <= 0) return 0;
+    long rows = g_solve_levwarp[(1 + isU) * g_solve_nlev + lvl];
+    if (rows < minr || rows <= block_size) return 0;
+    long ny = (rows + block_size - 1) / block_size;
+    if (ny > 65535 || (long)w * ny > (1L << 22)) return 0;
+    return (int) ny;
+}
 /* Stream of the level launches (0: the legacy default stream).  The batched
    interface's fast solve sets it so that the whole reuse call is ordered on
    one stream and can be captured in a graph. */
@@ -2862,7 +2883,7 @@ __global__ void dlsum_fmod_inv_gpu_mrhs
             }
         }
 
-        if(nlb>0){
+        if(nlb>0 && nowait!=2){   /* nowait==2: the update runs in dlsum_fmod_rows_gpu */
 
                 lib = LBi( k, grid ); /* Local block number, row-wise. */
                 ii = X_BLK( lib );
@@ -3051,6 +3072,59 @@ __global__ void dlsum_fmod_inv_gpu_mrhs
 }
 
 } /* dlsum_fmod_inv_gpu_mrhs */
+
+/* Level-synchronous launches, tall block columns: the off-diagonal update of
+   the L solve with one thread per row and SOLVE_ROWS_SEG columns, the work of
+   a block column spread over blockIdx_y, so that the one or two supernodes of a narrow top level use
+   the whole device instead of one thread block each.  Runs after
+   dlsum_fmod_inv_gpu_mrhs(nowait=2) has left x_k = inv(L_kk) (x_k + lsum_k). */
+__global__ void dlsum_fmod_rows_gpu
+(
+ double *lsum, double *x, int nrhs, int_t *ilsum,
+ int_t *Lrowind_bc_dat, long int *Lrowind_bc_offset,
+ double *Lnzval_bc_dat, long int *Lnzval_bc_offset,
+ int_t *Lindval_loc_bc_dat, long int *Lindval_loc_bc_offset,
+ int_t *xsup, int *bcols_list, gridinfo_t *grid
+)
+{
+    const int block_size = blockDim_x*blockDim_y;
+    int tid = threadIdx_x + threadIdx_y * blockDim_x;
+    int_t lk = bcols_list[blockIdx_x];
+    if (Lrowind_bc_offset[lk] == -1) return;
+    int iam = grid->iam, mycol = MYCOL( iam, grid ), myrow = MYROW( iam, grid );
+    int_t k = mycol + lk*grid->npcol;
+    int knsupc = SuperSize( k );
+    int_t *lsub = &Lrowind_bc_dat[Lrowind_bc_offset[lk]];
+    double *lusup = &Lnzval_bc_dat[Lnzval_bc_offset[lk]];
+    int_t *lloc = &Lindval_loc_bc_dat[Lindval_loc_bc_offset[lk]];
+    int nsupr = lsub[1], nlb, idx_i, idx_v, m;
+    if (myrow == PROW( k, grid )) { nlb = lsub[0] - 1; idx_i = nlb+2; idx_v = 2*nlb+3; m = nsupr-knsupc; }
+    else                          { nlb = lsub[0];     idx_i = nlb;   idx_v = 2*nlb;   m = nsupr; }
+    if (nlb <= 0 || m <= 0) return;
+    /* work item = (column segment, row): a warp covers 32 consecutive rows of one segment */
+    int_t e = (int_t)blockIdx_y * block_size + tid;
+    int l0 = (int)(e / m) * SOLVE_ROWS_SEG;
+    int_t i = e % m;                                   /* row of the off-diagonal part */
+    if (l0 >= knsupc) return;
+    int l1 = SUPERLU_MIN(l0 + SOLVE_ROWS_SEG, knsupc);
+    int_t ii = X_BLK( LBi( k, grid ) );
+    int_t luptr = lloc[idx_v];
+    int_t lb = 0, nbrow = 0, lptr1 = lloc[idx_i];
+    while (nbrow + lsub[lptr1+1] <= i) { nbrow += lsub[lptr1+1]; ++lb; lptr1 = lloc[lb+idx_i]; }
+    int_t ik = lsub[lptr1];                 /* Global block number, row-wise. */
+    int iknsupc = SuperSize( ik );
+    int_t il = LSUM_BLK( LBi( ik, grid ) );
+    int_t irow = lsub[lptr1+2+i-nbrow] - xsup[ik];   /* Relative row. */
+    const double *a = &lusup[luptr + i];
+    int j;
+    RHS_ITERATE(j){
+        const double *xk = &x[ii + j*knsupc];
+        double t = 0.0;
+        for (int l = l0; l < l1; ++l) t += a[(int_t)l*nsupr] * xk[l];
+        d_atomicAdd(&lsum[il + irow + j*iknsupc], -t);
+    }
+} /* dlsum_fmod_rows_gpu */
+
 
 
 __global__ void dlsum_fmod_inv_gpu_1rhs_warp
@@ -3424,6 +3498,9 @@ void dlsum_fmod_inv_gpu_wrap
             dim3 dimBlock(nthread_x, nthread_y);
             if (g_solve_nlev > 0) {
                 /* leaves first; each launch depends only on the previous ones */
+#ifdef HAVE_CUDA
+                if (solve_prof_on()) { size_t mf, mt; cudaMemGetInfo(&mf, &mt); printf("[solve-prof] device memory in use at the solve: %.1f MB of %.1f\n", 1e-6 * (mt - mf), 1e-6 * mt); }
+#endif
                 SOLVE_PROF_BEGIN("L")
                 int nwarp_blk = (nthread_x * nthread_y) / WARP_SIZE;
                 for (int lvl = 0; lvl < g_solve_nlev; ++lvl) {
@@ -3433,6 +3510,11 @@ void dlsum_fmod_inv_gpu_wrap
                     if (nrhs == 1 && g_solve_levwarp && g_solve_levwarp[lvl]) {
                         dlsum_fmod_inv_gpu_1rhs_warp<<< CEILING(w, nwarp_blk), dimBlock, 0, g_solve_stream >>>(w,nblock_ex,lsum,x,nrhs,maxsup,nsupers,fmod,LBtree_ptr,LRtree_ptr,ilsum,Lrowind_bc_dat,Lrowind_bc_offset,Lnzval_bc_dat,Lnzval_bc_offset,Linv_bc_dat,Linv_bc_offset,Lindval_loc_bc_dat,Lindval_loc_bc_offset, xsup,list, grid, 1);
                         SOLVE_PROF_LEVEL("L", lvl, w, "warp")
+                    } else if (int ny = ((gemmflag == 0 || nrhs == 1) ? solve_rows_chunks(0, lvl, w, nthread_x * nthread_y) : 0)) {
+                        /* tall block columns: inv(L_kk) x_k per block, then the update with one thread per row */
+                        dlsum_fmod_inv_gpu_mrhs<<< w, dimBlock, 0, g_solve_stream >>>(w,nblock_ex,lsum,x,nrhs,maxsup,nsupers,fmod,LBtree_ptr,LRtree_ptr,ilsum,Lrowind_bc_dat,Lrowind_bc_offset,Lnzval_bc_dat,Lnzval_bc_offset,Linv_bc_dat,Linv_bc_offset,Lindval_loc_bc_dat,Lindval_loc_bc_offset, xsup,list, grid, gemmflag, 2);
+                        dlsum_fmod_rows_gpu<<< dim3(w, ny), dimBlock, 0, g_solve_stream >>>(lsum,x,nrhs,ilsum,Lrowind_bc_dat,Lrowind_bc_offset,Lnzval_bc_dat,Lnzval_bc_offset,Lindval_loc_bc_dat,Lindval_loc_bc_offset,xsup,list,grid);
+                        SOLVE_PROF_LEVEL("L", lvl, w, "rows")
                     } else {
                         dlsum_fmod_inv_gpu_mrhs<<< w, dimBlock, 0, g_solve_stream >>>(w,nblock_ex,lsum,x,nrhs,maxsup,nsupers,fmod,LBtree_ptr,LRtree_ptr,ilsum,Lrowind_bc_dat,Lrowind_bc_offset,Lnzval_bc_dat,Lnzval_bc_offset,Linv_bc_dat,Linv_bc_offset,Lindval_loc_bc_dat,Lindval_loc_bc_offset, xsup,list, grid, gemmflag, 1);
                         SOLVE_PROF_LEVEL("L", lvl, w, "block")
@@ -3764,7 +3846,7 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
 		}else{
 			nub = 0;
 		}
-		if(nub>0){
+		if(nub>0 && nowait!=2){   /* nowait==2: the update runs in dlsum_bmod_rows_gpu */
 				nrow = usub[1];  // total number of nonzero rows
 				nnz_offset = usub[2]; // total number of nonzero column segments
 
@@ -3877,6 +3959,60 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
 
 
 } /* dlsum_bmod_inv_gpu_mrhs */
+
+/* The U-solve counterpart of dlsum_fmod_rows_gpu: one thread per row of the
+   block column of U, the rows spread over blockIdx_y.  A top-level supernode
+   updates every descendant row it is coupled to, so its column is the tallest
+   of the solve and dominated the level-synchronous U solve when one thread
+   block did it.  Runs after dlsum_bmod_inv_gpu_mrhs(nowait=2). */
+__global__ void dlsum_bmod_rows_gpu
+(
+ double *lsum, double *x, int nrhs, int_t *ilsum,
+ int_t *Ucolind_bc_dat, long int *Ucolind_bc_offset,
+ double *Unzval_bc_dat, long int *Unzval_bc_offset,
+ int_t *Uindval_loc_bc_dat, long int *Uindval_loc_bc_offset,
+ int_t *xsup, gridinfo_t *grid, int *bcols_list
+)
+{
+    const int block_size = blockDim_x*blockDim_y;
+    int tid = threadIdx_x + threadIdx_y * blockDim_x;
+    int_t lk = bcols_list[blockIdx_x];
+    if (Ucolind_bc_offset[lk] == -1) return;
+    int iam = grid->iam, mycol = MYCOL( iam, grid ), myrow = MYROW( iam, grid );
+    int_t k = mycol + lk*grid->npcol;
+    int knsupc = SuperSize( k );
+    int_t *usub = &Ucolind_bc_dat[Ucolind_bc_offset[lk]];
+    double *lusup = &Unzval_bc_dat[Unzval_bc_offset[lk]];
+    int_t *lloc = &Uindval_loc_bc_dat[Uindval_loc_bc_offset[lk]];
+    int_t nub = usub[0], nrow = usub[1], nnz_offset = usub[2];
+    if (nub <= 0 || nrow <= 0) return;
+    int_t e = (int_t)blockIdx_y * block_size + tid;
+    int_t l0 = (e / nrow) * SOLVE_ROWS_SEG;
+    int_t i = e % nrow;
+    if (l0 >= knsupc) return;
+    int_t rel = xsup[k];
+    int_t ii = X_BLK( LBi( k, grid ) );
+    int_t ub = usub[nnz_offset+i*2], offset = usub[nnz_offset+i*2+1];
+    int_t ik = lloc[ub];
+    int_t gik = ik * grid->nprow + myrow;   /* Global block number, row-wise. */
+    int iknsupc = SuperSize( gik );
+    int_t luptr = lloc[2*nub+ub];
+    int_t lptr1 = lloc[nub+ub];
+    int_t ncol = usub[lptr1+1];
+    if (l0 >= ncol) return;
+    int_t l1 = SUPERLU_MIN(l0 + SOLVE_ROWS_SEG, ncol);
+    const int_t *cols = &usub[lptr1+2];
+    int_t il = LSUM_BLK( ik );
+    const double *a = &lusup[luptr + offset];
+    int j;
+    RHS_ITERATE(j){
+        const double *xk = &x[ii + j*knsupc];
+        double t = 0.0;
+        for (int_t l = l0; l < l1; ++l) t += a[l*iknsupc] * xk[cols[l] - rel];
+        d_atomicAdd(&lsum[il + offset + j*iknsupc], -t);
+    }
+} /* dlsum_bmod_rows_gpu */
+
 
 
  /************************************************************************/
@@ -5168,6 +5304,11 @@ if(procs==1){
                 if (nrhs == 1 && g_solve_levwarp && g_solve_levwarp[lvl]) {
                     dlsum_bmod_inv_gpu_1rhs_warp<<< CEILING(w, nwarp_blk), dimBlock, 0, g_solve_stream >>>(w,lsum,x,nrhs,nsupers,bmod, UBtree_ptr,URtree_ptr,ilsum,Ucolind_bc_dat,Ucolind_bc_offset,Unzval_bc_dat,Unzval_bc_offset,Uinv_bc_dat,Uinv_bc_offset,Uindval_loc_bc_dat,Uindval_loc_bc_offset,xsup,grid,list, 1);
                     SOLVE_PROF_LEVEL("U", lvl, w, "warp")
+                } else if (int ny = ((gemmflag == 0 || nrhs == 1) ? solve_rows_chunks(1, lvl, w, nthread_x * nthread_y) : 0)) {
+                    /* tall block columns: inv(U_kk) x_k per block, then the update with one thread per row */
+                    dlsum_bmod_inv_gpu_mrhs<<< w, dimBlock, 0, g_solve_stream >>>(w,lsum,x,nrhs,nsupers,bmod, UBtree_ptr,URtree_ptr,ilsum,Ucolind_bc_dat,Ucolind_bc_offset,Unzval_bc_dat,Unzval_bc_offset,Uinv_bc_dat,Uinv_bc_offset,Uindval_loc_bc_dat,Uindval_loc_bc_offset,xsup,grid,gemmflag,list, 2);
+                    dlsum_bmod_rows_gpu<<< dim3(w, ny), dimBlock, 0, g_solve_stream >>>(lsum,x,nrhs,ilsum,Ucolind_bc_dat,Ucolind_bc_offset,Unzval_bc_dat,Unzval_bc_offset,Uindval_loc_bc_dat,Uindval_loc_bc_offset,xsup,grid,list);
+                    SOLVE_PROF_LEVEL("U", lvl, w, "rows")
                 } else {
                     dlsum_bmod_inv_gpu_mrhs<<< w, dimBlock, 0, g_solve_stream >>>(w,lsum,x,nrhs,nsupers,bmod, UBtree_ptr,URtree_ptr,ilsum,Ucolind_bc_dat,Ucolind_bc_offset,Unzval_bc_dat,Unzval_bc_offset,Uinv_bc_dat,Uinv_bc_offset,Uindval_loc_bc_dat,Uindval_loc_bc_offset,xsup,grid,gemmflag,list, 1);
                     SOLVE_PROF_LEVEL("U", lvl, w, "block")

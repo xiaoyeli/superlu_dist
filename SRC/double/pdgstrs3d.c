@@ -7930,13 +7930,31 @@ pdgstrs3d_newsolve (superlu_dist_options_t *options, int_t n, dLUstruct_t * LUst
 		const char *e = getenv("SLU_SOLVE_WARP");
 		long minw = e ? atol(e) : 2048;
 		int nwarp = 0;
-		Llu->levwarp = (int *) SUPERLU_MALLOC((nlev > 0 ? nlev : 1) * sizeof(int));
+		/* levwarp[l]: warp kernel; levwarp[nlev+l], levwarp[2*nlev+l]: the
+		   largest number of work items (off-diagonal rows times segments of
+		   32 columns, SOLVE_ROWS_SEG) of a block column of L, of U, in level l.  The tall columns of the narrow top levels get the
+		   row-parallel update (solve_rows_chunks, SLU_SOLVE_ROWS). */
+		Llu->levwarp = (int *) SUPERLU_MALLOC((nlev > 0 ? 3 * nlev : 1) * sizeof(int));
 		for (int l = 0; l < nlev; ++l) {
-		    int_t maxsz = 0;
+		    int_t maxsz = 0, maxlrow = 0, maxurow = 0;
 		    for (int_t t = Llu->levlims[l]; t < Llu->levlims[l + 1]; ++t) {
-			int_t sz = SuperSize(hl[t]);
+			int_t kk = hl[t];
+			int_t sz = SuperSize(kk);
 			if (sz > maxsz) maxsz = sz;
+			if ( Llu->Lrowind_bc_ptr[kk] ) {
+			    int_t r = (Llu->Lrowind_bc_ptr[kk][1] - sz) * ((sz + 31) / 32);
+			    if (r > maxlrow) maxlrow = r;
+			}
+			if ( Llu->Urbs && Llu->Ucb_indptr && Llu->Urbs[kk] ) {
+			    int_t r = 0;
+			    for (int_t ub = 0; ub < Llu->Urbs[kk]; ++ub)
+				r += SuperSize(Llu->Ucb_indptr[kk][ub].lbnum);
+			    r *= (sz + 31) / 32;
+			    if (r > maxurow) maxurow = r;
+			}
 		    }
+		    Llu->levwarp[nlev + l] = (int) SUPERLU_MIN(maxlrow, 2147483647);
+		    Llu->levwarp[2 * nlev + l] = (int) SUPERLU_MIN(maxurow, 2147483647);
 		    int_t w = Llu->levlims[l + 1] - Llu->levlims[l];
 		    Llu->levwarp[l] = (minw >= 0 && w >= minw && maxsz <= WARP_SIZE);
 		    nwarp += Llu->levwarp[l];
