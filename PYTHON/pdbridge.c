@@ -1349,15 +1349,15 @@ void pdbridge_logdet2d(void ** pyobj, int * sign, double * logdet)
 #endif
 
     MPI_Allreduce(MPI_IN_PLACE,&logdet_U,1,MPI_DOUBLE,MPI_SUM,grid->comm);
-    MPI_Allreduce(MPI_IN_PLACE,&sign_U,1,mpi_int_t,MPI_PROD,grid->comm);
+    MPI_Allreduce(MPI_IN_PLACE,&sign_U,1,MPI_INT,MPI_PROD,grid->comm);
 
     if(!iam){
         *sign = sign_Dr*sign_Dc*sign_rowperm*sign_U;
         *logdet = logdet_Dr + logdet_Dc + logdet_U;
     }
 
-    MPI_Bcast( &sign, 1, mpi_int_t, 0,  grid->comm);
-    MPI_Bcast( &logdet, 1, MPI_DOUBLE, 0,  grid->comm);
+    MPI_Bcast( sign, 1, MPI_INT, 0,  grid->comm);
+    MPI_Bcast( logdet, 1, MPI_DOUBLE, 0,  grid->comm);
     *pyobj = (void*)slu_obj;
 
 }
@@ -1474,15 +1474,15 @@ void pdbridge_logdet3d(void ** pyobj, int * sign, double * logdet)
 #endif
 
     MPI_Allreduce(MPI_IN_PLACE,&logdet_U,1,MPI_DOUBLE,MPI_SUM,grid3d->comm);
-    MPI_Allreduce(MPI_IN_PLACE,&sign_U,1,mpi_int_t,MPI_PROD,grid3d->comm);
+    MPI_Allreduce(MPI_IN_PLACE,&sign_U,1,MPI_INT,MPI_PROD,grid3d->comm);
 
     if(!iam){
         *sign = sign_Dr*sign_Dc*sign_rowperm*sign_U;
         *logdet = logdet_Dr + logdet_Dc + logdet_U;
     }
 
-    MPI_Bcast( &sign, 1, mpi_int_t, 0,  grid3d->comm);
-    MPI_Bcast( &logdet, 1, MPI_DOUBLE, 0,  grid3d->comm);
+    MPI_Bcast( sign, 1, MPI_INT, 0,  grid3d->comm);
+    MPI_Bcast( logdet, 1, MPI_DOUBLE, 0,  grid3d->comm);
     *pyobj = (void*)slu_obj;
 
 }
