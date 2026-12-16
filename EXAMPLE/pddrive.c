@@ -193,7 +193,7 @@ int main(int argc, char *argv[])
 	    break;
 	}
     }
-
+	
     /* Command line input to modify default options */
     if (rowperm != -1) options.RowPerm = rowperm;
     if (colperm != -1) options.ColPerm = colperm;
