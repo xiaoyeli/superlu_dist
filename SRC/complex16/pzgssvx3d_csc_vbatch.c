@@ -658,7 +658,7 @@ pzgssvx3d_csc_vbatch(
 	    sp_zgemv_dist("N", alpha, A, x, 1, beta, &b[k*m_big + offset_m], 1);
 
 	    for (i = 0; i < m[d]; ++i) { double v = slud_z_abs1(&b[k*m_big + offset_m + i]); if ( !(v <= rn) ) rn = v; }   /* NaN propagates */
-	    Berrs[d][k] = rn / bn;
+	    Berrs[d][k] = ( bn > 0.0 ) ? rn / bn : rn;   /* b = 0: absolute residual, so the exact x = 0 gives 0, not 0/0 */
 	    x += ldX[d]; /* move to next x */
 	} /* end for k ... */
 	offset_m += m[d];
