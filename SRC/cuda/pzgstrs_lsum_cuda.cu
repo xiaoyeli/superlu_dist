@@ -77,10 +77,10 @@ void zlsum_set_solve_levels(int *d_levlist, int_t *levlims, int nlev, int *levwa
 /* Stream of the level launches (0: the legacy default stream).  The batched
    interface's fast solve sets it so that the whole reuse call is ordered on
    one stream and can be captured in a graph. */
-static cudaStream_t g_solve_stream = 0;
+static gpuStream_t g_solve_stream = 0;
 void zlsum_set_solve_stream(void *stream)
 {
-    g_solve_stream = (cudaStream_t) stream;
+    g_solve_stream = (gpuStream_t) stream;
 }
 /* Multi-process GPU solve: the order of the local block columns in the single
    spin-wait launch of each process (device array of CEILING(nsupers, npcol)
@@ -128,8 +128,8 @@ static __device__ __forceinline__ void zwait_started_set(void)
 /* SLU_SOLVE_PROF=1: synchronize after every level launch and print its time */
 static int solve_prof_on(void)
 { static int on = -1; if (on < 0) { const char *e = getenv("SLU_SOLVE_PROF"); on = e ? atoi(e) : 0; } return on; }
-#define SOLVE_PROF_BEGIN(lab) double _tp0 = 0.0; int _prof = solve_prof_on(); if (_prof) { cudaDeviceSynchronize(); _tp0 = SuperLU_timer_(); }
-#define SOLVE_PROF_LEVEL(lab, lvl, w, kind) if (_prof) { cudaDeviceSynchronize(); double _t = SuperLU_timer_(); printf("[solve-prof] %s level %d: %d supernodes %s %.1f us\n", lab, lvl, w, kind, 1e6*(_t-_tp0)); _tp0 = _t; }
+#define SOLVE_PROF_BEGIN(lab) double _tp0 = 0.0; int _prof = solve_prof_on(); if (_prof) { gpuDeviceSynchronize(); _tp0 = SuperLU_timer_(); }
+#define SOLVE_PROF_LEVEL(lab, lvl, w, kind) if (_prof) { gpuDeviceSynchronize(); double _t = SuperLU_timer_(); printf("[solve-prof] %s level %d: %d supernodes %s %.1f us\n", lab, lvl, w, kind, 1e6*(_t-_tp0)); _tp0 = _t; }
 #endif
 
 
@@ -3414,7 +3414,7 @@ void zlsum_fmod_inv_gpu_wrap
         // npes = nvshmem_n_pes();
 
 
-        cudaStream_t stream[2];
+        gpuStream_t stream[2];
         for (int i = 0; i < 2; ++i) {
             //cudaStreamCreate(&stream[i]);
             cudaStreamCreateWithFlags(&stream[i], cudaStreamNonBlocking);
@@ -3481,7 +3481,7 @@ void zlsum_fmod_inv_gpu_wrap
             CUDA_CHECK(cudaGetLastError());
         } // if status
     //} // if npes==1
-    CUDA_CHECK(cudaDeviceSynchronize());
+    CUDA_CHECK(gpuDeviceSynchronize());
     if ( solve_prof_on() )
         printf("[solve-prof] L multi-GPU pe %d: %.3f ms\n", mype, 1e3 * (SuperLU_timer_() - t_prof));
     /* The puts of the kernels above are non-blocking.  To another node they go
@@ -5213,7 +5213,7 @@ if(procs==1){
     int nblock_ex = CEILING(nbrow_loc, ((nthread_x * nthread_y) / 32)); //32 (warp) * 8 =256
     //int nblock_ex = nbrow_loc; //CEILING(nbrow_loc, ((nthread_x * nthread_y) / 32)); //32 (warp) * 8 =256
     //int nblock_ex = CEILING(nbrow_loc, ((nthread_x * nthread_y) / 64)); //32 (warp) * 8 =256
-    cudaStream_t stream[2];
+    gpuStream_t stream[2];
     for (int i = 0; i < 2; ++i) {
     //cudaStreamCreate(&stream[i]);
     cudaStreamCreateWithFlags(&stream[i], cudaStreamNonBlocking);
@@ -5305,7 +5305,7 @@ if(procs==1){
     }
 
     //CUDA_CHECK(cudaGetLastError());
-    //CUDA_CHECK(cudaDeviceSynchronize());
+    //CUDA_CHECK(gpuDeviceSynchronize());
     //zlsum_bmod_inv_gpu_mrhs<<< nbcol_loc, dimBlock >>>(nbcol_loc,lsum,x,nrhs,nsupers,bmod, UBtree_ptr,URtree_ptr,ilsum,Urbs,Ufstnz_br_dat,Ufstnz_br_offset,Unzval_br_dat,Unzval_br_offset,Ucb_valdat,Ucb_valoffset,Ucb_inddat,Ucb_indoffset,Uinv_bc_dat,Uinv_bc_offset,xsup,grid);
     gpuDeviceSynchronize();
     if ( solve_prof_on() )

@@ -152,6 +152,7 @@ using diagFactBufs_type = typename std::conditional<
 // Define one<T> for different types double(1.0), float(1.0f), doublecomplex(1.0, 0.0), complex(1.0f, 0.0f)
 // Generic template for one
 template<typename T>
+__host__ __device__
 inline T one();
 
 // Specialization for double
@@ -178,6 +179,7 @@ inline doublecomplex one<doublecomplex>() {
 
 
 template<typename T>
+__host__ __device__
 inline T zeroT();
 
 // Specialization for double
