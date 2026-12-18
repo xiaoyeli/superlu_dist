@@ -35,7 +35,7 @@ while True:
         while True:
             if os.path.exists(CONTROL_FILE):
                 with open(CONTROL_FILE, "r") as f:
-                    flag = f.read().strip()
+                    flag = f.read().replace("\x00", "").strip()  # NUL padding, see pdbridge.wait_for_flag
                 if flag == "init" or flag == "factor" or flag == "refactor" or flag == "solve" or flag=="logdet" or flag=="free" or flag=="terminate":
                     break
             time.sleep(poll_interval)

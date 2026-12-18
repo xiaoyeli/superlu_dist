@@ -105,7 +105,10 @@ def wait_for_flag(expected_flag, control_file, poll_interval=0.001):
     while True:
         if os.path.exists(control_file):
             with open(control_file, "r") as f:
-                flag = f.read().strip()
+                # NUL bytes are dropped: on a shared file system (Lustre), a shorter flag written in place over a
+                # longer one by another node can keep the old length, e.g. "done\0" after "solve", and strip()
+                # keeps NUL, so the flag would never match and both sides would wait forever
+                flag = f.read().replace("\x00", "").strip()
             if flag == expected_flag:
                 return True
         time.sleep(poll_interval)
@@ -149,7 +152,7 @@ def superlu_factor(KV, INT64=1, algo3d=0, verbosity=False):
     # The following if test makes sure superlu cleans up the factorization is there is one 
     if os.path.exists(CONTROL_FILE):
         with open(CONTROL_FILE, "r") as f:
-            flag = f.read().strip()
+            flag = f.read().replace("\x00", "").strip()  # NUL padding, see wait_for_flag
         if flag != "clean":
             superlu_freeLU(verbosity)
 
