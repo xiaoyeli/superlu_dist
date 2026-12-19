@@ -1661,6 +1661,9 @@ void dvbatch_gpures_free(dvbatch_ctx_t *ctx)
 typedef TBatchFactorizeWorkspace<float >        sBatchFactorizeWorkspace;
 typedef TBatchFactorizeWorkspace<double>        dBatchFactorizeWorkspace;
 typedef TBatchFactorizeWorkspace<doublecomplex> zBatchFactorizeWorkspace;
+#ifdef SLU_HAVE_SCOMPLEX
+typedef TBatchFactorizeWorkspace<complex>       cBatchFactorizeWorkspace;
+#endif
 
 extern "C" {
 //single   
@@ -1915,5 +1918,72 @@ void zfreeBatchFactorizeWorkspace(zBatchFactorizeWorkspace* ws)
 { 
     freeBatchFactorizeWorkspaceT<doublecomplex>(ws); 
 }
+
+#ifdef SLU_HAVE_SCOMPLEX
+// single complex (library built with enable_scomplex=ON)
+cBatchFactorizeWorkspace* cgetBatchFactorizeWorkspaceEx(
+    int_t nsupers, int_t ldt, ctrf3Dpartition_t *trf3Dpartition, cLUstruct_t *LUstruct,
+    gridinfo3d_t *grid3d, superlu_dist_options_t *options, SuperLUStat_t *stat, int *info, int convertU
+)
+{
+    return getBatchFactorizeWorkspaceT<complex>(nsupers, ldt, trf3Dpartition, LUstruct, grid3d, options, stat, info, convertU);
+}
+
+int cbatchDevResSetup(cBatchFactorizeWorkspace* ws, cLUstruct_t *LUstruct, complex *avals, int_t nnz, const int64_t *map_host)
+{
+    return batchDevResSetupT<complex>(ws, LUstruct, avals, nnz, map_host);
+}
+
+int cbatchDevResRefill(cBatchFactorizeWorkspace* ws, const complex *avals, int_t nnz)
+{
+    return batchDevResRefillT<complex>(ws, avals, nnz);
+}
+
+void cbatchDevResFree(cBatchFactorizeWorkspace* ws)
+{
+    freeBatchFactorizeWorkspaceT<complex>(ws);   /* unregisters the pinned host buffers first */
+}
+
+int cbatchDevResSolveSetup(cBatchFactorizeWorkspace* ws, const int64_t *umap_host, int64_t ucnt)
+{
+    return batchDevResSolveSetupT<complex>(ws, umap_host, ucnt);
+}
+
+int cbatchDevResSolveReady(cBatchFactorizeWorkspace* ws)
+{
+    return ws && ws->solve_ready;
+}
+
+int cbatchDevResSolveRefresh(cBatchFactorizeWorkspace* ws, cLUstruct_t *LUstruct, int_t nsupers, int npcol, int mycol)
+{
+    return batchDevResSolveRefreshT<complex>(ws, LUstruct, nsupers, npcol, mycol);
+}
+
+int csparseTreeFactorBatchGPU(cBatchFactorizeWorkspace* ws, sForest_t *sforest)
+{
+    return sparseTreeFactorBatchGPUT<complex>(ws, sforest);
+}
+
+cBatchFactorizeWorkspace* cgetBatchFactorizeWorkspace(
+    int_t nsupers, int_t ldt, ctrf3Dpartition_t *trf3Dpartition, cLUstruct_t *LUstruct, 
+    gridinfo3d_t *grid3d, superlu_dist_options_t *options, SuperLUStat_t *stat, int *info
+)
+{ 
+    return getBatchFactorizeWorkspaceT<complex>(nsupers, ldt, trf3Dpartition, LUstruct, grid3d, options, stat, info); 
+}
+
+void ccopyGPULUDataToHost(
+    cBatchFactorizeWorkspace* ws, cLUstruct_t *LUstruct, gridinfo3d_t *grid3d,
+    SCT_t *SCT_, superlu_dist_options_t *options, SuperLUStat_t *stat
+)
+{ 
+    copyGPULUDataToHostT<complex>(ws, LUstruct, grid3d, SCT_, options, stat); 
+}
+
+void cfreeBatchFactorizeWorkspace(cBatchFactorizeWorkspace* ws)
+{ 
+    freeBatchFactorizeWorkspaceT<complex>(ws); 
+}
+#endif /* SLU_HAVE_SCOMPLEX */
 
 }

@@ -4,6 +4,16 @@
 #include "superlu_sdefs.h"
 #include "superlu_ddefs.h"
 #include "superlu_zdefs.h"
+/* The single complex type 'complex' is supported only when the library is
+   built with enable_scomplex=ON (SLU_HAVE_SCOMPLEX in superlu_dist_config.h). */
+#ifdef SLU_HAVE_SCOMPLEX
+#include "superlu_cdefs.h"
+/* the single complex struct for Ftype = complex, else void */
+#define SLU_CTYPE_OR_VOID(ctype) \
+    typename std::conditional<std::is_same<Ftype, complex>::value, ctype, void>::type
+#else
+#define SLU_CTYPE_OR_VOID(ctype) void
+#endif
 
 template<typename Ftype>
 struct diagFactBufs_t {
@@ -36,11 +46,13 @@ inline MPI_Datatype get_mpi_type<double>()
     return MPI_DOUBLE;
 }
 
-// template <>
-// MPI_Datatype get_mpi_type<complex>()
-// {
-//     return MPI_C_COMPLEX;
-// }
+#ifdef SLU_HAVE_SCOMPLEX
+template <>
+inline MPI_Datatype get_mpi_type<complex>()
+{
+    return MPI_C_FLOAT_COMPLEX;
+}
+#endif
 
 template <>
 inline MPI_Datatype get_mpi_type<doublecomplex>()
@@ -84,7 +96,7 @@ using trf3dpartitionType = typename std::conditional<
         typename std::conditional<
             std::is_same<Ftype, doublecomplex>::value,
             ztrf3Dpartition_t,
-            void
+            SLU_CTYPE_OR_VOID(ctrf3Dpartition_t)
         >::type
     >::type
 >::type;
@@ -99,7 +111,7 @@ using LUStruct_type = typename std::conditional<
         typename std::conditional<
             std::is_same<Ftype, doublecomplex>::value,
             zLUstruct_t,
-            void
+            SLU_CTYPE_OR_VOID(cLUstruct_t)
         >::type
     >::type
 >::type;
@@ -114,7 +126,7 @@ using LocalLU_type = typename std::conditional<
         typename std::conditional<
             std::is_same<Ftype, doublecomplex>::value,
             zLocalLU_t,
-            void 
+            SLU_CTYPE_OR_VOID(cLocalLU_t)
         >::type
     >::type
 >::type;
@@ -129,7 +141,7 @@ using LUValSubBuf_type = typename std::conditional<
         typename std::conditional<
             std::is_same<Ftype, doublecomplex>::value,
             zLUValSubBuf_t,
-            void 
+            SLU_CTYPE_OR_VOID(cLUValSubBuf_t)
         >::type
     >::type
 >::type;
@@ -144,7 +156,7 @@ using diagFactBufs_type = typename std::conditional<
         typename std::conditional<
             std::is_same<Ftype, doublecomplex>::value,
             zdiagFactBufs_t,
-            void 
+            SLU_CTYPE_OR_VOID(cdiagFactBufs_t)
         >::type
     >::type
 >::type;
@@ -355,3 +367,97 @@ inline void setDiagToThreshold(doublecomplex* diagptr, double thresh) {
     *diagptr = z;
 }
 
+
+// ============================================================
+// Single complex ('complex'): counterparts of the doublecomplex
+// specializations, operators and overloads above.
+// ============================================================
+#ifdef SLU_HAVE_SCOMPLEX
+
+template<>
+__host__ __device__
+inline complex one<complex>() {
+    complex z = {1.0f, 0.0f};
+    return z;
+}
+
+template<>
+__host__ __device__
+inline complex zeroT<complex>() {
+    complex z = {0.0f, 0.0f};
+    return z;
+}
+
+template<>
+__device__
+inline complex atomicAddT<complex>(complex* address, complex val) {
+    atomicAdd (&address->r, val.r);
+    atomicAdd (&address->i, val.i);
+    return *address;
+}
+
+__host__ __device__
+inline complex operator-(const complex& a, const complex& b) {
+    return {a.r - b.r, a.i - b.i};
+}
+
+__host__ __device__
+inline complex operator+(const complex& a, const complex& b) {
+    return {a.r + b.r, a.i + b.i};
+}
+
+__host__ __device__
+inline bool operator==(const complex& a, const complex& b) {
+    return (a.r == b.r) && (a.i == b.i);
+}
+
+__host__ __device__
+inline complex operator/(const complex& a, const complex& b) {
+    float denom = b.r * b.r + b.i * b.i;
+    return {(a.r * b.r + a.i * b.i) / denom, (a.i * b.r - a.r * b.i) / denom};
+}
+
+__host__ __device__
+inline complex operator*(const complex& a, const complex& b) {
+    return {a.r * b.r - a.i * b.i, a.r * b.i + a.i * b.r};
+}
+
+__host__ __device__
+inline complex operator-(const complex& a) {
+    return {-a.r, -a.i};
+}
+
+__host__ __device__
+inline complex& operator*=(complex& a, const complex& b) {
+    float tr = a.r * b.r - a.i * b.i;
+    float ti = a.r * b.i + a.i * b.r;
+    a.r = tr;
+    a.i = ti;
+    return a;
+}
+
+__host__ __device__
+inline complex& operator-=(complex& a, const complex& b) {
+    a.r -= b.r;
+    a.i -= b.i;
+    return a;
+}
+
+__host__ __device__
+inline complex& operator+=(complex& a, const complex& b) {
+    a.r += b.r;
+    a.i += b.i;
+    return a;
+}
+
+inline double sqnorm(complex value) {
+    return (double) value.r * (double) value.r + (double) value.i * (double) value.i;
+}
+
+/* As for doublecomplex, the replaced pivot is {thresh, 0}. */
+inline void setDiagToThreshold(complex* diagptr, float thresh) {
+    complex z = {thresh, 0.0f};
+    *diagptr = z;
+}
+
+#endif /* SLU_HAVE_SCOMPLEX */

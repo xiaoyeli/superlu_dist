@@ -1,4 +1,10 @@
 
+#include "superlu_dist_config.h"
+#ifdef SLU_HAVE_SCOMPLEX
+/* must come before superlu_upacked.h, which declares the single complex
+   interface only when superlu_cdefs.h has been included */
+#include "superlu_cdefs.h"
+#endif
 #include "superlu_upacked.h"
 // #include "lupanels.hpp"
 #include "xlupanels.hpp"
@@ -188,4 +194,65 @@ extern "C"
         return LU_v1->pdgstrf3d();
         
     }
+
+#ifdef SLU_HAVE_SCOMPLEX
+    //  Single Complex precision (library built with enable_scomplex=ON):
+    cLUgpu_Handle cCreateLUgpuHandle(int_t nsupers, int_t ldt_, ctrf3Dpartition_t *trf3Dpartition,
+                                     cLUstruct_t *LUstruct, gridinfo3d_t *grid3d,
+                                     SCT_t *SCT_, superlu_dist_options_t *options_, SuperLUStat_t *stat,
+                                     float thresh_, int *info_)
+    {
+        #if (DEBUGlevel >= 1)
+        CHECK_MALLOC(grid3d->iam, "Enter createLUgpuHandle");
+        #endif
+
+        xLUstruct_t<complex> *instance = new xLUstruct_t<complex>(nsupers, ldt_, trf3Dpartition,
+                                                                    LUstruct, grid3d,
+                                                                    SCT_, options_, stat,
+                                                                    thresh_, info_);
+        
+        return reinterpret_cast<cLUgpu_Handle>(instance);
+    } 
+
+    void cDestroyLUgpuHandle(cLUgpu_Handle LuH)
+    {
+        // printf("\t... before delete luH\n");  fflush(stdout);
+	
+        delete reinterpret_cast<xLUstruct_t<complex> *>(LuH);
+	
+        // printf("\t... after delete luH\n"); fflush(stdout);
+    }
+
+    // I think the following is not used
+    int cGatherFactoredLU3Dto2D(cLUgpu_Handle LuH);
+
+    int cCopyLUGPU2Host(cLUgpu_Handle LuH, cLUstruct_t *LUstruct)
+    {
+        
+        xLUstruct_t<complex> *LU_v1 = reinterpret_cast<xLUstruct_t<complex> *>(LuH);
+        double tXferGpu2Host = SuperLU_timer_();
+        if (LU_v1->superlu_acc_offload)
+        {
+#if defined(HAVE_CUDA) || defined(HAVE_HIP)
+            gpuStreamSynchronize(LU_v1->A_gpu.cuStreams[0]); // in theory I don't need it
+            LU_v1->copyLUGPUtoHost();
+#endif
+        }
+
+        LU_v1->packedU2skyline(LUstruct);
+        tXferGpu2Host = SuperLU_timer_() - tXferGpu2Host;
+#if ( PRNTlevel >= 1 )
+        printf("Time to send data back= %g\n", tXferGpu2Host);
+#endif
+        return 0;
+    }
+
+    int pcgstrf3d_LUv1(cLUgpu_Handle LUHand) // pdgstrf3d_Upacked 
+    {
+        
+        xLUstruct_t<complex> *LU_v1 = reinterpret_cast<xLUstruct_t<complex> *>(LUHand);
+        return LU_v1->pdgstrf3d();
+        
+    }
+#endif /* SLU_HAVE_SCOMPLEX */
 }

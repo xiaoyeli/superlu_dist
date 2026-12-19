@@ -92,6 +92,7 @@ at the top-level directory.
 #define  gpublasCgemm cublasCgemm
 #define  GPUBLAS_OP_N CUBLAS_OP_N
 #define  gpuDoubleComplex cuDoubleComplex
+#define  gpuComplex cuComplex
 #define  gpuRuntimeGetVersion cudaRuntimeGetVersion
 #define  gpuGetLastError cudaGetLastError
 #define  threadIdx_x threadIdx.x
@@ -196,8 +197,10 @@ at the top-level directory.
 #define  GPUBLAS_OP_N HIPBLAS_OP_N
 #if hipblasVersionMajor >= 3
 #define  gpuDoubleComplex hipDoubleComplex
+#define  gpuComplex hipComplex
 #else
 #define  gpuDoubleComplex hipblasDoubleComplex
+#define  gpuComplex hipblasComplex
 #endif
 #define  gpuRuntimeGetVersion hipRuntimeGetVersion
 #define  gpuGetLastError hipGetLastError
