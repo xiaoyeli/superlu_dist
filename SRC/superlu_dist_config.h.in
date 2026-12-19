@@ -27,8 +27,7 @@
 /* Enable MAGMA */
 #cmakedefine HAVE_MAGMA @HAVE_MAGMA@
 
-/* Enable the single complex version (enable_scomplex), used to guard the
-   single complex instantiation of the C++ GPU factorization */
+/* Enable single complex (enable_scomplex); guards its C++ GPU factorization */
 #cmakedefine SLU_HAVE_SCOMPLEX @SLU_HAVE_SCOMPLEX@
 
 /* enable 64bit index mode */
