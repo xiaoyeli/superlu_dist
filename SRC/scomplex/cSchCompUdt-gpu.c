@@ -230,13 +230,13 @@ if ( msg0 && msg2 ) {  /* L(:,k) and U(k,:) are not empty. */
 				  gpublasCgemm(handle[stream_id],
 					      GPUBLAS_OP_N, GPUBLAS_OP_N,
 					      nbrow, num_col_stream, ldu,
- 					      (const gpuDoubleComplex*) &alpha,
-					      (const gpuDoubleComplex*) dA,
+ 					      (const gpuComplex*) &alpha,
+					      (const gpuComplex*) dA,
 					      nbrow,
-					      (const gpuDoubleComplex*) &dB[b_offset],
+					      (const gpuComplex*) &dB[b_offset],
 					      ldu,
-					      (const gpuDoubleComplex*) &beta,
-					      (gpuDoubleComplex*)&dC[c_offset],
+					      (const gpuComplex*) &beta,
+					      (gpuComplex*)&dC[c_offset],
                                               nbrow)
 				  );
 
