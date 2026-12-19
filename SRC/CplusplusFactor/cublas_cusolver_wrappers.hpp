@@ -5,6 +5,7 @@
 #if defined(HAVE_CUDA) || defined(HAVE_HIP)
 
 #include <cstring>
+#include "scomplex.h"   /* 'complex', the single complex type of SuperLU_DIST */
 
 /* A doublecomplex is only 8-byte aligned, but cuDoubleComplex and
    hipDoubleComplex are 16-byte aligned types, and the GPU BLAS may read a host
@@ -18,6 +19,20 @@ static inline gpuDoubleComplex slu_gpu_zscalar(const doublecomplex *z)
     std::memcpy(&c, z, sizeof(c));
     return c;
 }
+
+#ifdef HAVE_CUDA
+/* Single complex: a 'complex' is only 4-byte aligned and cuComplex is an
+   8-byte aligned type, so the 'complex' wrappers below pass aligned copies of
+   their scalars as well. */
+static inline cuComplex slu_gpu_cscalar(const complex *z)
+{
+    static_assert(sizeof(cuComplex) == sizeof(complex),
+                  "complex and cuComplex must have the same size");
+    cuComplex c;
+    std::memcpy(&c, z, sizeof(c));
+    return c;
+}
+#endif /* HAVE_CUDA */
 
 // ============================================================
 // cuSolver wrappers — CUDA only (no HIP/rocSOLVER equivalent here)
@@ -60,6 +75,16 @@ cusolverStatus_t myCusolverGetrf<doublecomplex>(
     return cusolverDnZgetrf(
         handle, m, n, reinterpret_cast<cuDoubleComplex *>(A), lda,
         reinterpret_cast<cuDoubleComplex *>(Workspace), devIpiv, devInfo);
+}
+
+template <>
+cusolverStatus_t myCusolverGetrf<complex>(
+    cusolverDnHandle_t handle, int m, int n, complex *A, int lda,
+    complex *Workspace, int *devIpiv, int *devInfo)
+{
+    return cusolverDnCgetrf(
+        handle, m, n, reinterpret_cast<cuComplex *>(A), lda,
+        reinterpret_cast<cuComplex *>(Workspace), devIpiv, devInfo);
 }
 #endif /* HAVE_CUDA */
 /* HIP note: the diagonal-block factorization is done by a custom on-device
@@ -156,6 +181,20 @@ gpublasStatus_t myCublasTrsm<doublecomplex>(gpublasHandle_t handle,
         reinterpret_cast<cuDoubleComplex *>(B), ldb);
 }
 
+template <>
+gpublasStatus_t myCublasTrsm<complex>(gpublasHandle_t handle,
+    gpublasSideMode_t side, gpublasFillMode_t uplo,
+    gpublasOperation_t trans, gpublasDiagType_t diag,
+    int m, int n, const complex *alpha,
+    const complex *A, int lda, complex *B, int ldb)
+{
+    const cuComplex a = slu_gpu_cscalar(alpha);
+    return cublasCtrsm(handle, side, uplo, trans, diag, m, n,
+        &a,
+        reinterpret_cast<const cuComplex *>(A), lda,
+        reinterpret_cast<cuComplex *>(B), ldb);
+}
+
 /* --- myCublasScal --- */
 template <>
 gpublasStatus_t myCublasScal<double>(gpublasHandle_t handle, int n,
@@ -193,6 +232,16 @@ gpublasStatus_t myCublasScal<doublecomplex>(gpublasHandle_t handle, int n,
     return cublasZscal(handle, n,
         &a,
         reinterpret_cast<cuDoubleComplex *>(x), incx);
+}
+
+template <>
+gpublasStatus_t myCublasScal<complex>(gpublasHandle_t handle, int n,
+    const complex *alpha, complex *x, int incx)
+{
+    const cuComplex a = slu_gpu_cscalar(alpha);
+    return cublasCscal(handle, n,
+        &a,
+        reinterpret_cast<cuComplex *>(x), incx);
 }
 
 /* --- myCublasAxpy --- */
@@ -235,6 +284,18 @@ gpublasStatus_t myCublasAxpy<doublecomplex>(gpublasHandle_t handle, int n,
         &a,
         reinterpret_cast<const cuDoubleComplex *>(x), incx,
         reinterpret_cast<cuDoubleComplex *>(y), incy);
+}
+
+template <>
+gpublasStatus_t myCublasAxpy<complex>(gpublasHandle_t handle, int n,
+    const complex *alpha, const complex *x, int incx,
+    complex *y, int incy)
+{
+    const cuComplex a = slu_gpu_cscalar(alpha);
+    return cublasCaxpy(handle, n,
+        &a,
+        reinterpret_cast<const cuComplex *>(x), incx,
+        reinterpret_cast<cuComplex *>(y), incy);
 }
 
 /* --- myCublasGemm --- */
@@ -298,6 +359,24 @@ gpublasStatus_t myCublasGemm<doublecomplex>(gpublasHandle_t handle,
         reinterpret_cast<const cuDoubleComplex *>(B), ldb,
         &b,
         reinterpret_cast<cuDoubleComplex *>(C), ldc);
+}
+
+template <>
+gpublasStatus_t myCublasGemm<complex>(gpublasHandle_t handle,
+    gpublasOperation_t transa, gpublasOperation_t transb,
+    int m, int n, int k,
+    const complex *alpha, const complex *A, int lda,
+    const complex *B, int ldb,
+    const complex *beta, complex *C, int ldc)
+{
+    const cuComplex a = slu_gpu_cscalar(alpha);
+    const cuComplex b = slu_gpu_cscalar(beta);
+    return cublasCgemm(handle, transa, transb, m, n, k,
+        &a,
+        reinterpret_cast<const cuComplex *>(A), lda,
+        reinterpret_cast<const cuComplex *>(B), ldb,
+        &b,
+        reinterpret_cast<cuComplex *>(C), ldc);
 }
 
 #elif defined(HAVE_HIP) /* ============ HIP specializations ============ */
