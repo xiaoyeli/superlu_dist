@@ -72,7 +72,6 @@ if (enable_scomplex)
       ccopy.c
       scnrm2.c
       cscal.c
-      scabs1.c
       c_internal.c
       cgemv.c
       chemv.c

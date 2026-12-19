@@ -397,9 +397,9 @@ if(enable_scomplex)
   target_link_libraries(pcdrive4_ABglobal ${all_link_libs})
   install(TARGETS pcdrive4_ABglobal RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
 
-  set(CEXMS pcdrive_spawn.c ccreate_matrix.c)
-  add_executable(pcdrive_spawn ${CEXMS})
-  target_link_libraries(pcdrive_spawn ${all_link_libs})
-  install(TARGETS pcdrive_spawn RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+#  set(CEXMS pcdrive_spawn.c ccreate_matrix.c)
+#  add_executable(pcdrive_spawn ${CEXMS})
+#  target_link_libraries(pcdrive_spawn ${all_link_libs})
+#  install(TARGETS pcdrive_spawn RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
 
 endif() #### end enable_scomplex

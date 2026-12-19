@@ -20,8 +20,8 @@ at the top-level directory.
  * </pre>
  */
 
-#ifndef __SUPERLU_FCNAMES /* allow multiple inclusions */
-#define __SUPERLU_FCNAMES
+#ifndef SUPERLU_FCNAMES_H /* allow multiple inclusions */
+#define SUPERLU_FCNAMES_H
 
 /* These are the functions defined in F90 wraper */
 #define f_create_gridinfo_handle       FC_GLOBAL(f_create_gridinfo_handle,F_CREATE_GRIDINFO_HANDLE)
@@ -66,7 +66,6 @@ at the top-level directory.
 #define f_dDestroy_LU_SOLVE_struct     FC_GLOBAL(f_ddestroy_lu_solve_struct,F_DDESTROY_LU_SOLVE_STRUCT)
 #define f_dDestroy_LU_SOLVE_struct_3d  FC_GLOBAL(f_ddestroy_lu_solve_struct_3d,F_DDESTROY_LU_SOLVE_STRUCT_3D)
 #define f_dDestroy_A3d_gathered_on_2d  FC_GLOBAL(f_ddestroy_a3d_gathered_on_2d,F_DDESTROY_A3D_GATHERED_ON_2D)
-
 #define f_dCreate_CompRowLoc_Mat_dist  FC_GLOBAL(f_dcreate_comprowloc_mat_dist,F_DCREATE_COMPROWLOC_MAT_DIST)
 #define f_dSolveFinalize               FC_GLOBAL(f_dsolvefinalize,F_DSOLVEFINALIZE)
 #define f_pdgssvx                      FC_GLOBAL(f_pdgssvx,F_PDGSSVX)
@@ -86,13 +85,30 @@ at the top-level directory.
 #define f_zDestroy_LU_SOLVE_struct     FC_GLOBAL(f_zdestroy_lu_solve_struct,F_ZDESTROY_LU_SOLVE_STRUCT)
 #define f_zDestroy_LU_SOLVE_struct_3d  FC_GLOBAL(f_zdestroy_lu_solve_struct_3d,F_ZDESTROY_LU_SOLVE_STRUCT_3D)
 #define f_zDestroy_A3d_gathered_on_2d  FC_GLOBAL(f_zdestroy_a3d_gathered_on_2d,F_ZDESTROY_A3D_GATHERED_ON_2D)
-
 #define f_zCreate_CompRowLoc_Mat_dist  FC_GLOBAL(f_zcreate_comprowloc_mat_dist,F_ZCREATE_COMPROWLOC_MAT_DIST)
 #define f_zSolveFinalize               FC_GLOBAL(f_zsolvefinalize,F_ZSOLVEFINALIZE)
 #define f_pzgssvx                      FC_GLOBAL(f_pzgssvx,F_PZGSSVX)
 #define f_pzgssvx3d                    FC_GLOBAL(f_pzgssvx3d,F_PZGSSVX3D)
 #define f_zcreate_matrix_x_b           FC_GLOBAL(f_zcreate_matrix_x_b,F_ZCREATE_MATRIX_X_B)
 #define f_zcreate_matrix_x_b_3d        FC_GLOBAL(f_zcreate_matrix_x_b_3d,F_ZCREATE_MATRIX_X_B_3D)
+
+////// scomplex
+#define f_ccreate_ScalePerm_handle     FC_GLOBAL(f_ccreate_scaleperm_handle,F_ZCREATE_SCALEPERM_HANDLE)
+#define f_ccreate_LUstruct_handle      FC_GLOBAL(f_ccreate_lustruct_handle,F_CCREATE_LUSTRUCT_HANDLE)
+#define f_ccreate_SOLVEstruct_handle   FC_GLOBAL(f_ccreate_solvestruct_handle,F_CCREATE_SOLVESTRUCT_HANDLE)
+#define f_cScalePermstructInit         FC_GLOBAL(f_cscalepermstructinit,F_CSCALEPERMSTRUCTINIT)
+#define f_cScalePermstructFree         FC_GLOBAL(f_cscalepermstructfree,F_CSCALEPERMSTRUCTFREE)
+#define f_cLUstructInit                FC_GLOBAL(f_clustructinit,F_CLUSTRUCTINIT)
+#define f_cLUstructFree                FC_GLOBAL(f_clustructfree,F_CLUSTRUCTFREE)
+#define f_cDestroy_LU_SOLVE_struct     FC_GLOBAL(f_cdestroy_lu_solve_struct,F_CDESTROY_LU_SOLVE_STRUCT)
+#define f_cDestroy_LU_SOLVE_struct_3d  FC_GLOBAL(f_cdestroy_lu_solve_struct_3d,F_CDESTROY_LU_SOLVE_STRUCT_3D)
+#define f_cDestroy_A3d_gathered_on_2d  FC_GLOBAL(f_cdestroy_a3d_gathered_on_2d,F_CDESTROY_A3D_GATHERED_ON_2D)
+#define f_cCreate_CompRowLoc_Mat_dist  FC_GLOBAL(f_ccreate_comprowloc_mat_dist,F_CCREATE_COMPROWLOC_MAT_DIST)
+#define f_cSolveFinalize               FC_GLOBAL(f_csolvefinalize,F_CSOLVEFINALIZE)
+#define f_pcgssvx                      FC_GLOBAL(f_pcgssvx,F_PCGSSVX)
+#define f_pcgssvx3d                    FC_GLOBAL(f_pcgssvx3d,F_PCGSSVX3D)
+#define f_ccreate_matrix_x_b           FC_GLOBAL(f_ccreate_matrix_x_b,F_CCREATE_MATRIX_X_B)
+#define f_ccreate_matrix_x_b_3d        FC_GLOBAL(f_ccreate_matrix_x_b_3d, F_CCREATE_MATRIX_X_B_3D)
 
 /* BLAS */
 #define sasum_    FC_GLOBAL(sasum,SASUM)
@@ -175,4 +191,4 @@ at the top-level directory.
 #define c_fortran_pzgssvx_ABglobal_   FC_GLOBAL(c_fortran_pzgssvx_ABglobal,C_FORTRAN_PZGSSVX_ABGLOBAL)
 
 
-#endif /* __SUPERLU_FCNAMES */
+#endif /* SUPERLU_FCNAMES_H */
