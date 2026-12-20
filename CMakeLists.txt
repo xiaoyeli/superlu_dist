@@ -24,6 +24,9 @@ option(enable_double    "Enable double precision library" ON)
 option(enable_complex16 "Enable complex16 precision library" ON)
 # OFF by default until the single complex sources (SRC/scomplex/, ...) are in the repository
 option(enable_scomplex  "Enable single complex precision library" OFF)
+if (enable_scomplex)
+  set(SLU_HAVE_SCOMPLEX TRUE)  # written to superlu_dist_config.h
+endif()
 option(enable_tests  "Build tests" ON)
 option(enable_examples  "Build examples" ON)
 option(XSDK_ENABLE_Fortran "Enable Fortran" ON)

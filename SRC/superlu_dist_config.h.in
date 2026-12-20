@@ -27,6 +27,9 @@
 /* Enable MAGMA */
 #cmakedefine HAVE_MAGMA @HAVE_MAGMA@
 
+/* Enable single complex (enable_scomplex); guards its C++ GPU factorization */
+#cmakedefine SLU_HAVE_SCOMPLEX @SLU_HAVE_SCOMPLEX@
+
 /* enable 64bit index mode */
 #cmakedefine XSDK_INDEX_SIZE @XSDK_INDEX_SIZE@
 

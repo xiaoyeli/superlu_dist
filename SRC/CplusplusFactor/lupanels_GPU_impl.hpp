@@ -298,6 +298,9 @@ template <typename T> __device__ inline double dgf_sqnorm(const T &v);
 template <> __device__ inline double dgf_sqnorm<double>(const double &v) { return v * v; }
 template <> __device__ inline double dgf_sqnorm<float>(const float &v) { return (double)v * (double)v; }
 template <> __device__ inline double dgf_sqnorm<doublecomplex>(const doublecomplex &v) { return v.r * v.r + v.i * v.i; }
+#ifdef SLU_HAVE_SCOMPLEX
+template <> __device__ inline double dgf_sqnorm<complex>(const complex &v) { return (double)v.r * (double)v.r + (double)v.i * (double)v.i; }
+#endif
 
 /* setDiagToThreshold equivalents, matching the host versions in
    luAuxStructTemplated.hpp (real: sign-preserving; complex: {thresh,0}). */
@@ -305,6 +308,9 @@ template <typename T> __device__ inline void dgf_setThresh(T *p, double thresh);
 template <> __device__ inline void dgf_setThresh<double>(double *p, double t) { *p = (*p < 0) ? -t : t; }
 template <> __device__ inline void dgf_setThresh<float>(float *p, double t) { *p = (*p < 0) ? -(float)t : (float)t; }
 template <> __device__ inline void dgf_setThresh<doublecomplex>(doublecomplex *p, double t) { p->r = t; p->i = 0.0; }
+#ifdef SLU_HAVE_SCOMPLEX
+template <> __device__ inline void dgf_setThresh<complex>(complex *p, double t) { p->r = (float)t; p->i = 0.0f; }
+#endif
 
 /* Single-thread-block, no-pivot LU of an n x n diagonal block (column-major,
    leading dimension lda), performed in place — the GPU-native equivalent of

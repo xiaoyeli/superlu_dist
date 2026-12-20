@@ -4,6 +4,9 @@
 #include "superlu_sdefs.h"
 #include "superlu_ddefs.h"
 #include "superlu_zdefs.h"
+#ifdef SLU_HAVE_SCOMPLEX /* library built with enable_scomplex=ON */
+#include "superlu_cdefs.h"
+#endif
 
 #ifdef HAVE_MAGMA
 #include "magma.h"
@@ -11,6 +14,10 @@
 
 inline void convertType(magmaDoubleComplex& a, doublecomplex& b)
 { a.x = b.r; a.y = b.i; }
+#ifdef SLU_HAVE_SCOMPLEX
+inline void convertType(magmaFloatComplex& a, complex& b)
+{ a.x = b.r; a.y = b.i; }
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////
 // MAGMA TRSM external defs
@@ -40,6 +47,15 @@ magmablas_ztrsm_vbatched_nocheck(
     magmaDoubleComplex alpha,
     magmaDoubleComplex **dA_array, magma_int_t* ldda,
     magmaDoubleComplex **dB_array, magma_int_t* lddb,
+    magma_int_t batchCount, magma_queue_t queue );
+
+extern "C" void
+magmablas_ctrsm_vbatched_nocheck(
+    magma_side_t side, magma_uplo_t uplo, magma_trans_t transA, magma_diag_t diag,
+    magma_int_t* m, magma_int_t* n,
+    magmaFloatComplex alpha,
+    magmaFloatComplex **dA_array, magma_int_t* ldda,
+    magmaFloatComplex **dB_array, magma_int_t* lddb,
     magma_int_t batchCount, magma_queue_t queue );
 
 ////////////////////////////////////////////////////////////////////////////////////
@@ -84,6 +100,25 @@ inline void magmablas_trsm_vbatched_nocheck(
     ); 
 }
 
+#ifdef SLU_HAVE_SCOMPLEX
+inline void magmablas_trsm_vbatched_nocheck(
+    magma_side_t side, magma_uplo_t uplo, magma_trans_t transA, magma_diag_t diag,
+    magma_int_t* m, magma_int_t* n,
+    complex alpha,
+    complex **dA_array, magma_int_t* ldda,
+    complex **dB_array, magma_int_t* lddb,
+    magma_int_t batchCount, magma_queue_t queue )
+{ 
+    magmaFloatComplex magma_alpha;
+    convertType(magma_alpha, alpha);
+    
+    magmablas_ctrsm_vbatched_nocheck(
+        side, uplo, transA, diag, m, n, magma_alpha, (magmaFloatComplex**)dA_array, ldda, 
+        (magmaFloatComplex**)dB_array, lddb, batchCount, queue
+    ); 
+}
+#endif /* SLU_HAVE_SCOMPLEX */
+
 /* _max_nocheck entry points: the caller supplies the per-batch maxima, so
    MAGMA does no device reduction, no host synchronization and no workspace
    allocation of its own (the plain entry points do all three on every call). */
@@ -113,6 +148,20 @@ inline void magmablas_trsm_vbatched_max_nocheck(
         (magmaDoubleComplex**)dA_array, ldda, (magmaDoubleComplex**)dB_array, lddb, batchCount, queue);
 }
 
+#ifdef SLU_HAVE_SCOMPLEX
+inline void magmablas_trsm_vbatched_max_nocheck(
+    magma_side_t side, magma_uplo_t uplo, magma_trans_t transA, magma_diag_t diag,
+    magma_int_t max_m, magma_int_t max_n, magma_int_t* m, magma_int_t* n,
+    complex alpha, complex** dA_array, magma_int_t* ldda, complex** dB_array, magma_int_t* lddb,
+    magma_int_t batchCount, magma_queue_t queue)
+{
+    magmaFloatComplex magma_alpha;
+    convertType(magma_alpha, alpha);
+    magmablas_ctrsm_vbatched_max_nocheck(side, uplo, transA, diag, max_m, max_n, m, n, magma_alpha,
+        (magmaFloatComplex**)dA_array, ldda, (magmaFloatComplex**)dB_array, lddb, batchCount, queue);
+}
+#endif /* SLU_HAVE_SCOMPLEX */
+
 inline magma_int_t magma_getrf_nopiv_vbatched_max_nocheck(
     magma_int_t* m, magma_int_t* n, magma_int_t* minmn,
     magma_int_t max_m, magma_int_t max_n, magma_int_t max_minmn, magma_int_t max_mxn, magma_int_t nb, magma_int_t recnb,
@@ -130,6 +179,14 @@ inline magma_int_t magma_getrf_nopiv_vbatched_max_nocheck(
     magma_int_t max_m, magma_int_t max_n, magma_int_t max_minmn, magma_int_t max_mxn, magma_int_t nb, magma_int_t recnb,
     doublecomplex **dA_array, magma_int_t *ldda, double eps, magma_int_t *info_array, magma_int_t batchCount, magma_queue_t queue)
 { return magma_zgetrf_nopiv_vbatched_max_nocheck(m, n, minmn, max_m, max_n, max_minmn, max_mxn, nb, recnb, (magmaDoubleComplex **)dA_array, ldda, NULL, eps, info_array, batchCount, queue); }
+
+#ifdef SLU_HAVE_SCOMPLEX
+inline magma_int_t magma_getrf_nopiv_vbatched_max_nocheck(
+    magma_int_t* m, magma_int_t* n, magma_int_t* minmn,
+    magma_int_t max_m, magma_int_t max_n, magma_int_t max_minmn, magma_int_t max_mxn, magma_int_t nb, magma_int_t recnb,
+    complex **dA_array, magma_int_t *ldda, double eps, magma_int_t *info_array, magma_int_t batchCount, magma_queue_t queue)
+{ return magma_cgetrf_nopiv_vbatched_max_nocheck(m, n, minmn, max_m, max_n, max_minmn, max_mxn, nb, recnb, (magmaFloatComplex **)dA_array, ldda, NULL, (float) eps, info_array, batchCount, queue); }
+#endif /* SLU_HAVE_SCOMPLEX */
 
 ////////////////////////////////////////////////////////////////////////////////////
 // MAGMA GETRF wrappers
@@ -163,6 +220,18 @@ magma_getrf_nopiv_vbatched(
 { 
     return magma_zgetrf_nopiv_expert_vbatched(m, n, (magmaDoubleComplex **)dA_array, ldda, dtol_array, eps, info_array, batchCount, queue);
 }
+
+#ifdef SLU_HAVE_SCOMPLEX
+inline magma_int_t
+magma_getrf_nopiv_vbatched(
+    magma_int_t* m, magma_int_t* n,
+    complex **dA_array, magma_int_t *ldda,
+    float *dtol_array, double eps, magma_int_t *info_array,
+    magma_int_t batchCount, magma_queue_t queue)
+{ 
+    return magma_cgetrf_nopiv_expert_vbatched(m, n, (magmaFloatComplex **)dA_array, ldda, dtol_array, eps, info_array, batchCount, queue);
+}
+#endif /* SLU_HAVE_SCOMPLEX */
 
 ////////////////////////////////////////////////////////////////////////////////////
 // MAGMA GEMM wrappers
@@ -226,6 +295,31 @@ magmablas_gemm_vbatched_max_nocheck(
     ); 
 }
 
+#ifdef SLU_HAVE_SCOMPLEX
+inline void
+magmablas_gemm_vbatched_max_nocheck(
+    magma_trans_t transA, magma_trans_t transB,
+    magma_int_t* m, magma_int_t* n, magma_int_t* k,
+    complex alpha,
+    complex const * const * dA_array, magma_int_t* ldda,
+    complex const * const * dB_array, magma_int_t* lddb,
+    complex beta,
+    complex **dC_array, magma_int_t* lddc,
+    magma_int_t max_m, magma_int_t max_n, magma_int_t max_k,
+    magma_int_t batchCount, magma_queue_t queue )
+{ 
+    magmaFloatComplex magma_alpha, magma_beta;
+    convertType(magma_alpha, alpha);
+    convertType(magma_beta, beta);
+
+    magmablas_cgemm_vbatched_max_nocheck(
+        transA, transB, m, n, k, magma_alpha, (magmaFloatComplex const * const * )dA_array, ldda, 
+        (magmaFloatComplex const * const * )dB_array, lddb, magma_beta, 
+        (magmaFloatComplex **)dC_array, lddc, max_m, max_n, max_k, batchCount, queue
+    ); 
+}
+#endif /* SLU_HAVE_SCOMPLEX */
+
 #else 
 // Can define batched functions to be for loops over standard library calls when magma is not used
 #define BatchDim_t int_t
@@ -237,6 +331,10 @@ inline void pconvert_flatten_skyline2UROWDATA(superlu_dist_options_t *options, g
 { pdconvert_flatten_skyline2UROWDATA(options, grid, LUstruct, stat, n); }
 inline void pconvert_flatten_skyline2UROWDATA(superlu_dist_options_t *options, gridinfo_t *grid, zLUstruct_t *LUstruct, SuperLUStat_t *stat, int n)
 { pzconvert_flatten_skyline2UROWDATA(options, grid, LUstruct, stat, n); }
+#ifdef SLU_HAVE_SCOMPLEX
+inline void pconvert_flatten_skyline2UROWDATA(superlu_dist_options_t *options, gridinfo_t *grid, cLUstruct_t *LUstruct, SuperLUStat_t *stat, int n)
+{ pcconvert_flatten_skyline2UROWDATA(options, grid, LUstruct, stat, n); }
+#endif
 
 inline void pconvertUROWDATA2skyline(superlu_dist_options_t *options, gridinfo_t *grid, sLUstruct_t *LUstruct, SuperLUStat_t *stat, int n)
 { psconvertUROWDATA2skyline(options, grid, LUstruct, stat, n); }
@@ -244,5 +342,9 @@ inline void pconvertUROWDATA2skyline(superlu_dist_options_t *options, gridinfo_t
 { pdconvertUROWDATA2skyline(options, grid, LUstruct, stat, n); }
 inline void pconvertUROWDATA2skyline(superlu_dist_options_t *options, gridinfo_t *grid, zLUstruct_t *LUstruct, SuperLUStat_t *stat, int n)
 { pzconvertUROWDATA2skyline(options, grid, LUstruct, stat, n); }
+#ifdef SLU_HAVE_SCOMPLEX
+inline void pconvertUROWDATA2skyline(superlu_dist_options_t *options, gridinfo_t *grid, cLUstruct_t *LUstruct, SuperLUStat_t *stat, int n)
+{ pcconvertUROWDATA2skyline(options, grid, LUstruct, stat, n); }
+#endif
 
 #endif 

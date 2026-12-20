@@ -2,6 +2,9 @@
 #include "superlu_defs.h"
 #include "superlu_zdefs.h"
 #include "superlu_sdefs.h"
+#ifdef SLU_HAVE_SCOMPLEX
+#include "superlu_cdefs.h"
+#endif
 //#include "lupanels.hpp"
 
 template<typename T>
@@ -137,3 +140,36 @@ void superlu_ger<doublecomplex>(const int m, const int n, const doublecomplex al
     superlu_zger(m, n, alpha, x, incx, y, incy, a, lda);
 }
 // #endif 
+
+#ifdef SLU_HAVE_SCOMPLEX
+// Specializations for single complex
+template<>
+void superlu_axpy<complex>(int n, complex alpha, complex *x, int incx, complex *y, int incy) {
+    superlu_caxpy(n, alpha, x, incx, y, incy);
+}
+
+template<>
+void superlu_scal<complex>(int n, complex alpha, complex *x, int incx) {
+    superlu_cscal(n, alpha, x, incx);
+}
+
+template<>
+void superlu_gemm<complex>(const char *transa, const char *transb, int m, int n, int k, complex alpha,
+                      complex *A, int lda, complex *B, int ldb, complex beta,
+                      complex *C, int ldc) {
+    superlu_cgemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+template<>
+void superlu_trsm<complex>(const char *side, const char *uplo, const char *transa, const char *diag,
+                      int m, int n, complex alpha, complex *A, int lda, complex *B, int ldb) {
+    superlu_ctrsm(side, uplo, transa, diag, m, n, alpha, A, lda, B, ldb);
+}
+
+template<>
+void superlu_ger<complex>(const int m, const int n, const complex alpha,
+                         const complex *x, const int incx, const complex *y,
+                         const int incy, complex *a, const int lda) {
+    superlu_cger(m, n, alpha, x, incx, y, incy, a, lda);
+}
+#endif /* SLU_HAVE_SCOMPLEX */
