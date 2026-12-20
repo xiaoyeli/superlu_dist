@@ -149,6 +149,162 @@ __device__ complex c_atomicAdd(complex* a, complex b){
   return out;
 }
 
+/******************************************************************************/
+/* Several right-hand sides (nrhs > 1, SUPERLU_ACC_SOLVE=1): the dense block
+   products of the solve in 8x8 tiles (8 rows x 8 right-hand sides), one tile
+   per warp at a time, with FP32 FMAs (the tensor-core path of the double
+   precisions is FP64 only; a complex multiply-add is 4 real FMAs).  A lane
+   reads each matrix entry once for 2 right-hand sides, and the tiles of a
+   supernode are dealt to all the warps of its thread block, where the per-row
+   loops give each row to one thread that loops over the right-hand sides.  The
+   kernels take this path for gemmflag == 2, which csolve_gemmflag() sets; one
+   right-hand side, SUPERLU_ACC_SOLVE=2 and HIP keep the other paths.  The
+   thread block size must be a multiple of 32.  Lane (g = lane/4, t = lane%4)
+   computes C[g][2t..2t+1]. */
+/******************************************************************************/
+/* One 8x8 tile of C = A * B, rows r0..r0+7 and columns c0..c0+7, rows >= M and
+   columns >= N zero.  A is M x K, column major (lda); B(k,j) = B[kb + j*ldb]
+   with kb = k, or gat[k] - rel when gat != NULL.  c[u] = C[g][2t+u]. */
+static __device__ __forceinline__
+void c_tile_gemm(int M, int N, int K, int r0, int c0,
+                 const complex *A, int lda,
+                 const complex *B, int ldb, const int_t *gat, int_t rel,
+                 complex *c)
+{
+    const int lane = (threadIdx_x + threadIdx_y * blockDim_x) & 31;
+    const int g = lane >> 2, t = lane & 3;
+    const int row = r0 + g;
+    const int j0 = c0 + 2 * t, j1 = j0 + 1;
+    float s0r = 0.f, s0i = 0.f, s1r = 0.f, s1i = 0.f;
+    if (row < M) {
+        for (int k = 0; k < K; ++k) {
+            const complex a = A[(size_t) k * lda + row];
+            const int_t kb = gat ? gat[k] - rel : k;
+            if (j0 < N) {
+                const complex b = B[kb + (size_t) j0 * ldb];
+                s0r += a.r * b.r - a.i * b.i; s0i += a.r * b.i + a.i * b.r;
+            }
+            if (j1 < N) {
+                const complex b = B[kb + (size_t) j1 * ldb];
+                s1r += a.r * b.r - a.i * b.i; s1i += a.r * b.i + a.i * b.r;
+            }
+        }
+    }
+    c[0].r = s0r; c[0].i = s0i; c[1].r = s1r; c[1].i = s1i;
+}
+
+/* x_k <- Inv * x_k for the n x n inverse of a diagonal block (column major) and
+   x_k n x nrhs (ld n); tmp (n x nrhs, ld n) is scratch.  Called by all threads
+   of the block after x_k is complete; returns synchronized. */
+static __device__ void c_tile_diag_inv(int n, int nrhs, const complex *Inv,
+                                       complex *xk, complex *tmp)
+{
+    const int tid = threadIdx_x + threadIdx_y * blockDim_x;
+    const int bs = blockDim_x * blockDim_y, warp = tid >> 5, nwarps = bs >> 5;
+    const int g = (tid & 31) >> 2, t = tid & 3;
+    const int ct = (nrhs + 7) >> 3, ntiles = ((n + 7) >> 3) * ct;
+    for (int tile = warp; tile < ntiles; tile += nwarps) {
+        const int r0 = (tile / ct) * 8, c0 = (tile % ct) * 8, row = r0 + g;
+        complex c[2];
+        c_tile_gemm(n, nrhs, n, r0, c0, Inv, n, xk, n, NULL, 0, c);
+        for (int u = 0; u < 2; ++u) {
+            const int j = c0 + 2 * t + u;
+            if (row < n && j < nrhs) tmp[row + j * n] = c[u];
+        }
+    }
+    __syncthreads();
+    for (int e = tid; e < n * nrhs; e += bs) xk[e] = tmp[e];
+    __syncthreads();
+}
+
+/* lsum -= L(:,k) * x_k for the m rows of block column k below its diagonal
+   block: lval = their first entry (ld nsupr), row i of L block lb is
+   added to lsum[LSUM_BLK(lk) + irow + j*iknsupc] as in the per-row loops;
+   xk = x_k (ld knsupc).  idx_i as in the kernels (lloc[lb+idx_i] = start of
+   block lb in lsub).  All threads of the block; no synchronization. */
+static __device__ void c_tile_lsum_fmod(int m, int knsupc, int nrhs,
+        const complex *lval, int nsupr, const complex *xk,
+        complex *lsum, const int_t *lsub, const int_t *lloc, int_t idx_i,
+        const int_t *ilsum, const int_t *xsup, gridinfo_t *grid)
+{
+    const int tid = threadIdx_x + threadIdx_y * blockDim_x;
+    const int bs = blockDim_x * blockDim_y, warp = tid >> 5, nwarps = bs >> 5;
+    const int g = (tid & 31) >> 2, t = tid & 3;
+    const int ct = (nrhs + 7) >> 3, rt = (m + 7) >> 3;
+    int_t lb = 0, nbrow = 0, lptr1 = lloc[idx_i];    /* block of this lane's row */
+    int_t il = 0, irow = 0, iknsupc = 0;
+    for (int r = warp; r < rt; r += nwarps) {          /* rows increase */
+        const int row = r * 8 + g;
+        if (row < m) {
+            while (nbrow + lsub[lptr1 + 1] <= row) {
+                nbrow += lsub[lptr1 + 1];
+                ++lb;
+                lptr1 = lloc[lb + idx_i];
+            }
+            const int_t ik = lsub[lptr1];               /* global block row */
+            const int_t lk = LBi(ik, grid);
+            iknsupc = SuperSize(ik);
+            il = LSUM_BLK(lk);
+            irow = lsub[lptr1 + 2 + row - nbrow] - xsup[ik];
+        }
+        for (int cc = 0; cc < ct; ++cc) {
+            complex c[2];
+            c_tile_gemm(m, nrhs, knsupc, r * 8, cc * 8, lval, nsupr, xk, knsupc, NULL, 0, c);
+            for (int u = 0; u < 2; ++u) {
+                const int j = cc * 8 + 2 * t + u;
+                if (row < m && j < nrhs) {
+                    complex mc;
+                    mc.r = -c[u].r; mc.i = -c[u].i;
+                    c_atomicAdd(&lsum[il + irow + j * iknsupc], mc);
+                }
+            }
+        }
+    }
+}
+
+/* lsum -= U(:,k) * x_k block by block: U block ub (block row lloc[ub], local)
+   has iknsupc rows (lusup + lloc[2*nub+ub], ld iknsupc) and ncol columns,
+   column l multiplying row usub[lptr+l] - rel of x_k (ld knsupc), lptr =
+   lloc[nub+ub] + 2; the columns are in increasing order (pcconvertU).  The tiles
+   of all blocks are dealt to the warps in turn.  All threads; no sync. */
+static __device__ void c_tile_lsum_bmod(int nub, int knsupc, int nrhs,
+        const complex *lusup, const complex *xk, complex *lsum,
+        const int_t *usub, const int_t *lloc, int_t rel,
+        const int_t *ilsum, const int_t *xsup, gridinfo_t *grid, int myrow)
+{
+    const int tid = threadIdx_x + threadIdx_y * blockDim_x;
+    const int bs = blockDim_x * blockDim_y, warp = tid >> 5, nwarps = bs >> 5;
+    const int g = (tid & 31) >> 2, t = tid & 3;
+    const int ct = (nrhs + 7) >> 3;
+    int base = 0;                                      /* tiles of the blocks before ub */
+    for (int ub = 0; ub < nub; ++ub) {
+        const int_t ik = lloc[ub];
+        const int_t gik = ik * grid->nprow + myrow;
+        const int iknsupc = SuperSize(gik);
+        const int_t luptr = lloc[2 * nub + ub], lptr1 = lloc[nub + ub];
+        const int ncol = usub[lptr1 + 1];
+        const int_t il = LSUM_BLK(ik);
+        const int ntiles = ((iknsupc + 7) >> 3) * ct;
+        /* the columns are in increasing order: all knsupc of them, no gather */
+        const int_t *gat = (ncol == knsupc) ? NULL : &usub[lptr1 + 2];
+        for (int tile = (warp - base % nwarps + nwarps) % nwarps; tile < ntiles; tile += nwarps) {
+            const int r0 = (tile / ct) * 8, c0 = (tile % ct) * 8, row = r0 + g;
+            complex c[2];
+            c_tile_gemm(iknsupc, nrhs, ncol, r0, c0, &lusup[luptr], iknsupc,
+                        xk, knsupc, gat, rel, c);
+            for (int u = 0; u < 2; ++u) {
+                const int j = c0 + 2 * t + u;
+                if (row < iknsupc && j < nrhs) {
+                    complex mc;
+                    mc.r = -c[u].r; mc.i = -c[u].i;
+                    c_atomicAdd(&lsum[il + row + j * iknsupc], mc);
+                }
+            }
+        }
+        base += ntiles;
+    }
+}
+
 
 
 
@@ -614,7 +770,7 @@ __device__ void cC_BcTree_forwardMessageSimple_Device(C_Tree* tree,  volatile ui
     int data_ofset=my_flag_bc[0]*maxrecvsz;
     for( int idxRecv = 0; idxRecv < tree->destCnt_; ++idxRecv ) {
         int iProc = tree->myDests_[idxRecv];
-        nvshmemx_float_put_signal_nbi_block((float*)&cready_x[data_ofset], (float*)&cready_x[data_ofset], my_flag_bc[1],(uint64_t*)(flag_bc_q + my_flag_bc[0]), sig, NVSHMEM_SIGNAL_SET,iProc);
+        nvshmemx_float_put_signal_nbi_block((float*)&cready_x[data_ofset], (float*)&cready_x[data_ofset], my_flag_bc[1]*2,(uint64_t*)(flag_bc_q + my_flag_bc[0]), sig, NVSHMEM_SIGNAL_SET,iProc);
     }
 #endif
 }
@@ -629,7 +785,7 @@ __device__ void cC_RdTree_forwardMessageSimple_Device(C_Tree* Tree, volatile uin
             sig_ofset = my_flag_rd[0] * 2 + 1;
             data_ofset = my_flag_rd[0] * maxrecvsz * 2 + maxrecvsz;
         }
-        nvshmem_float_put_signal_nbi((float*)&cready_lsum[data_ofset],(float*)&cready_lsum[my_flag_rd[0]*maxrecvsz*2],my_flag_rd[1],(uint64_t*)flag_rd_q+sig_ofset, sig, NVSHMEM_SIGNAL_SET, myroot);
+        nvshmem_float_put_signal_nbi((float*)&cready_lsum[data_ofset],(float*)&cready_lsum[my_flag_rd[0]*maxrecvsz*2],my_flag_rd[1]*2,(uint64_t*)flag_rd_q+sig_ofset, sig, NVSHMEM_SIGNAL_SET, myroot);
 
 
     // ////forward to my root if I have received everything
@@ -666,6 +822,8 @@ static __device__ __forceinline__ void crd_forward_warp(C_Tree *Tree, volatile u
                                                         complex *cready_lsum, int_t maxrecvsz)
 {
     const int s = Tree->myIdx % 2;
+    nvshmemx_float_put_signal_nbi_warp((float *) &cready_lsum[lib * maxrecvsz * 2 + s * maxrecvsz],
+                                        (float *) &cready_lsum[lib * maxrecvsz * 2], count * 2,
                                         (uint64_t *) flag_rd_q + lib * 2 + s, 1, NVSHMEM_SIGNAL_SET, Tree->myRoot_);
 }
 
@@ -711,6 +869,13 @@ static __device__ void crecv_rd_warp(int nthreads, int nrhs, C_Tree *Rtree_ptr, 
                 __threadfence();                          /* the data arrived before the flags */
                 for (int s = 0; s < 2; ++s) {
                     if (flag[lb * 2 + s] != 1) continue;  /* one message: either slot */
+                    const float *in = (const float *) &cready_lsum[maxrecvsz * lb * 2 + s * maxrecvsz];
+                    for (int e = lane; e < n; e += 32) {
+                        complex v;
+                        v.r = __ldcg(in + 2 * e);
+                        v.i = __ldcg(in + 2 * e + 1);
+                        c_atomicAdd(&lsum[il + e], v);
+                    }
                 }
                 __threadfence();                          /* the additions before the count */
                 __syncwarp();
@@ -723,6 +888,9 @@ static __device__ void crecv_rd_warp(int nthreads, int nrhs, C_Tree *Rtree_ptr, 
                 old = __shfl_sync(FULL, old, 0);
                 if (old == cnt && Rtree_ptr[lb].myRoot_ != Rtree_ptr[lb].myRank_) {
                     __threadfence();                      /* every addition to the row is in */
+                    const float *ls = (const float *) &lsum[il];
+                    float *out = (float *) &cready_lsum[lb * maxrecvsz * 2];
+                    for (int e = lane; e < 2 * n; e += 32) out[e] = __ldcg(ls + e);
                     __syncwarp();
                     crd_forward_warp(&Rtree_ptr[lb], flag_rd_q, lb, Rtree_ptr[lb].msgSize_ * nrhs,
                                      cready_lsum, maxrecvsz);
@@ -750,6 +918,10 @@ static __device__ void crd_forward_list(const int *list, int n, C_Tree *Rtree_pt
     const int myrow = MYROW(grid->iam, grid);
     for (int q = w; q < n; q += nw) {
         const int lk = list[q];
+        const int knsupc = SuperSize(lk * grid->nprow + myrow), cnt = knsupc * nrhs;
+        const float *ls = (const float *) &lsum[LSUM_BLK(lk)];
+        float *out = (float *) &cready_lsum[lk * maxrecvsz * 2];
+        for (int e = lane; e < 2 * cnt; e += 32) out[e] = __ldcg(ls + e);
         __syncwarp();
         crd_forward_warp(&Rtree_ptr[lk], flag_rd_q, lk, Rtree_ptr[lk].msgSize_ * nrhs, cready_lsum, maxrecvsz);
     }
@@ -2011,6 +2183,8 @@ __global__ void clsum_fmod_inv_gpu_mrhs_nvshmem
         ii = X_BLK(lib);
 
         if(gemmflag==2){
+            for (i = tid; i < knsupc*nrhs; i += block_size)
+                c_add(&x[i + ii], &x[i + ii], &lsum[i + il]);
         }else
         RHS_ITERATE(j)
             for (i = tid; i < knsupc; i += block_size) {
@@ -2082,6 +2256,7 @@ __global__ void clsum_fmod_inv_gpu_mrhs_nvshmem
         }//if(nrhs==1)
 
         if(gemmflag==2){
+            for (i = tid; i < knsupc*nrhs; i += block_size)
                 cready_x[i + maxrecvsz * lk] = x[i + ii];
         }else
         RHS_ITERATE(j)for (i = tid; i < knsupc; i += block_size)
@@ -2478,6 +2653,8 @@ __global__ void clsum_fmod_inv_gpu_mrhs
                 ii = X_BLK( lib );
 
                 if(gemmflag==2){
+                    for (i = tid; i < knsupc*nrhs; i += block_size)
+                        c_add(&x[i + ii], &x[i + ii], &lsum[i + il]);
                 }else
                 RHS_ITERATE(j)
                     for (i = tid; i < knsupc; i+=block_size)
@@ -3075,6 +3252,9 @@ __global__ void clsum_fmod_inv_gpu_1rhs_warp
 
 
 /* gemmflag of the solve kernels: 1 = SUPERLU_ACC_SOLVE=2 (gemm_device_* tiles,
+   several right-hand sides); 2 = several right-hand sides on the 8x8 FMA
+   tiles of c_tile_gemm; 0 = the per-row loops.  SLU_SOLVE_TC=0 turns the
+   8x8 tiles off. */
 int csolve_gemmflag(int nrhs)
 {
     if ( get_acc_solve() == 2 ) return 1;
@@ -3400,6 +3580,8 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
 				ii = X_BLK( lib );
 
 				if(gemmflag==2){
+					for (i = tid; i < knsupc*nrhs; i += block_size)
+						c_add(&x[i + ii], &x[i + ii], &lsum[i + il]);
 				}else
 				RHS_ITERATE(j)
 					for (i = tid; i < knsupc; i+=block_size){
@@ -3420,6 +3602,7 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
 					Uinv = &Uinv_bc_dat[Uinv_bc_offset[lk]];
 
 					if(gemmflag==2){
+						c_tile_diag_inv(knsupc, nrhs, Uinv, &x[ii], &lsum[il]);
 					}else if(gemmflag==0 || nrhs==1){
                         RHS_ITERATE(j){
 						for (i = tid; i < knsupc; i+=block_size){
@@ -3506,6 +3689,8 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
 				ii = X_BLK( lib );
 
 				if(gemmflag==2){
+					c_tile_lsum_bmod(nub, knsupc, nrhs, lusup, &x[ii], lsum, usub, lloc, rel,
+					                 ilsum, xsup, grid, myrow);
 				}else if(gemmflag==0 || nrhs==1){
 				// if(0){
                     RHS_ITERATE(j){
@@ -4585,6 +4770,8 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
          ii = X_BLK( lib );
 
          if(gemmflag==2){
+             for (i = tid; i < knsupc*nrhs; i += block_size)
+                 c_add(&x[i + ii], &x[i + ii], &lsum[i + il]);
          }else
          RHS_ITERATE(j)
              for (i = tid; i < knsupc; i+=block_size){
@@ -4659,6 +4846,8 @@ int nowait   /* 1: dependencies already satisfied (level-synchronous launch) */
          }//if(nrhs==1)
 
          if(gemmflag==2){
+             for (i = tid; i < knsupc*nrhs; i += block_size)
+                 cready_x[i + maxrecvsz*lk] = x[i + ii];
          }else
          RHS_ITERATE(j)
              for (i = tid; i < knsupc; i+=block_size)
