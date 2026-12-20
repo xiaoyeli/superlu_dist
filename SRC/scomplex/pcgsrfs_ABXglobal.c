@@ -146,7 +146,7 @@ pcgsrfs_ABXglobal(superlu_dist_options_t *options, int_t n,
     /*-- end data structures for matrix-vector multiply --*/
     complex *b, *ax, *R, *B_col, *temp, *work, *X_col,
            *x_trs, *dx_trs;
-    double *rwork;
+    float *rwork;
     int_t notran;
     int_t count, ii, j, jj, k, knsupc, lk, lwork,
           nprow, nsupers, nz, p;
@@ -230,7 +230,7 @@ pcgsrfs_ABXglobal(superlu_dist_options_t *options, int_t n,
     x_trs  = dx_trs + ii;
     b      = x_trs + ii;
     temp   = b + k;
-    if ( !(rwork = SUPERLU_MALLOC(N_update * sizeof(double))) )
+    if ( !(rwork = SUPERLU_MALLOC(N_update * sizeof(float))) )
 	ABORT("Malloc fails for rwork[]");
 
 #if ( DEBUGlevel>=2 )
