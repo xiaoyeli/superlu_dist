@@ -402,4 +402,9 @@ if(enable_scomplex)
 #  target_link_libraries(pcdrive_spawn ${all_link_libs})
 #  install(TARGETS pcdrive_spawn RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
 
+  set(CEXM3DQCD pcdrive3d_qcd.cpp )
+  add_executable(pcdrive3d_qcd ${CEXM3DQCD})
+  target_link_libraries(pcdrive3d_qcd ${all_link_libs})
+  install(TARGETS pcdrive3d_qcd RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
 endif() #### end enable_scomplex

@@ -5,8 +5,8 @@ module load PrgEnv-gnu
 # module load gcc/11.2.0
 module load cmake
 # NVSHMEM is built for CUDA 12.9 only: load that CUDA and the cray-mpich
-# built for it (the default cray-mpich/9.1.0 needs CUDA 13)
-module load nvshmem/3.2.5-1
+# built for it (the default cray-mpich/9.1.0 needs CUDA 13). The nvshmem module
+# is not needed: NVSHMEM_HOME below (see run_cmake_build_perlmutter_gcc_nvshmem_qcd.sh)
 module load cudatoolkit/12.9
 module load cray-mpich/9.0.1
 # avoid bug in cray-libsci/21.08.1.2
@@ -62,13 +62,17 @@ export NVSHMEM_USE_GDRCOPY=1
 export NVSHMEM_MPI_SUPPORT=1
 export MPI_HOME=${MPICH_DIR}
 export NVSHMEM_LIBFABRIC_SUPPORT=1
-export LIBFABRIC_HOME=/opt/cray/libfabric/1.20.1
+export LIBFABRIC_HOME=/opt/cray/libfabric/2.3.1
 export LD_LIBRARY_PATH=$NVSHMEM_HOME/lib:$LD_LIBRARY_PATH
 export NVSHMEM_DISABLE_CUDA_VMM=1
 export FI_CXI_OPTIMIZED_MRS=0
 export NVSHMEM_BOOTSTRAP_TWO_STAGE=1
 export NVSHMEM_BOOTSTRAP=MPI
-export NVSHMEM_REMOTE_TRANSPORT=libfabric
+# One node: the GPUs talk over NVLink and need no remote transport. With
+# NVSHMEM_REMOTE_TRANSPORT=libfabric, NERSC's NVSHMEM 3.2.5 segfaults in its
+# initialization with libfabric 2.3.1, so runs across nodes do not work yet.
+export NVSHMEM_REMOTE_TRANSPORT=none
+export NVSHMEM_SYMMETRIC_SIZE=8G
 
 #export NVSHMEM_DEBUG=TRACE
 #export NVSHMEM_DEBUG_SUBSYS=ALL
@@ -131,8 +135,10 @@ OMP_NUM_THREADS=$NTH
 TH_PER_RANK=`expr $NTH \* 2`
 
 export OMP_NUM_THREADS=$NTH
-export OMP_PLACES=threads
-export OMP_PROC_BIND=spread
+# No OMP_PLACES / OMP_PROC_BIND: they pin NVSHMEM's proxy thread to the core of
+# the rank's main thread, which makes the multi-GPU solve ~100x slower (and can
+# time out its quiet operations)
+unset OMP_PLACES OMP_PROC_BIND
 export SLURM_CPU_BIND="cores"
 export MPICH_MAX_THREAD_SAFETY=multiple
 
@@ -185,6 +191,7 @@ SUPERLU_ACC_OFFLOAD=1
 export GPU3DVERSION=0
 export SUPERLU_ACC_SOLVE=2
 gpures=1
+solveonly=0 # 1: take the matrix as the L and U factors and time the triangular solves only
 
 
 dim0=${dims[0]}
@@ -192,8 +199,8 @@ dim1=${dims[1]}
 dim2=${dims[2]}
 dim3=${dims[3]}
 mkdir -p qcd
-echo "srun -n $NCORE_VAL_TOT  -c $TH_PER_RANK --cpu_bind=cores ./EXAMPLE/pzdrive3d_qcd -bs=${bs} -dim="${dim0} ${dim1} ${dim2} ${dim3}" -grid="${NROW} ${NCOL} ${NPZ}" -gpures=${gpures} -nrhs=${NRHS} | tee ./qcd/SLU.o_mpi_${NROW}x${NCOL}x${NPZ}_${OMP_NUM_THREADS}_3d_newest_gpusolve_${SUPERLU_ACC_SOLVE}_nrhs_${NRHS}_gpu_${SUPERLU_ACC_OFFLOAD}_cpp_${GPU3DVERSION}_nmpipergpu${nmpipergpu}_bs${bs}_dims${dim0}_${dim1}_${dim2}_${dim3}_gpures${gpures}"
-srun -n $NCORE_VAL_TOT  -c $TH_PER_RANK --cpu_bind=cores ./EXAMPLE/pzdrive3d_qcd -bs=${bs} -dim="${dim0} ${dim1} ${dim2} ${dim3}" -grid="${NROW} ${NCOL} ${NPZ}" -gpures=${gpures} -nrhs=${NRHS} | tee ./qcd/SLU.o_mpi_${NROW}x${NCOL}x${NPZ}_${OMP_NUM_THREADS}_3d_newest_gpusolve_${SUPERLU_ACC_SOLVE}_nrhs_${NRHS}_gpu_${SUPERLU_ACC_OFFLOAD}_cpp_${GPU3DVERSION}_nmpipergpu${nmpipergpu}_bs${bs}_dims${dim0}_${dim1}_${dim2}_${dim3}_gpures${gpures}_iLU0
+echo "srun -n $NCORE_VAL_TOT  -c $TH_PER_RANK --cpu_bind=cores ./EXAMPLE/pzdrive3d_qcd -bs=${bs} -dim="${dim0} ${dim1} ${dim2} ${dim3}" -grid="${NROW} ${NCOL} ${NPZ}" -gpures=${gpures} -nrhs=${NRHS} -solveonly=${solveonly} | tee ./qcd/SLU.o_mpi_${NROW}x${NCOL}x${NPZ}_${OMP_NUM_THREADS}_3d_newest_gpusolve_${SUPERLU_ACC_SOLVE}_nrhs_${NRHS}_gpu_${SUPERLU_ACC_OFFLOAD}_cpp_${GPU3DVERSION}_nmpipergpu${nmpipergpu}_bs${bs}_dims${dim0}_${dim1}_${dim2}_${dim3}_gpures${gpures}"
+srun -n $NCORE_VAL_TOT  -c $TH_PER_RANK --cpu_bind=cores ./EXAMPLE/pzdrive3d_qcd -bs=${bs} -dim="${dim0} ${dim1} ${dim2} ${dim3}" -grid="${NROW} ${NCOL} ${NPZ}" -gpures=${gpures} -nrhs=${NRHS} -solveonly=${solveonly} | tee ./qcd/SLU.o_mpi_${NROW}x${NCOL}x${NPZ}_${OMP_NUM_THREADS}_3d_newest_gpusolve_${SUPERLU_ACC_SOLVE}_nrhs_${NRHS}_gpu_${SUPERLU_ACC_OFFLOAD}_cpp_${GPU3DVERSION}_nmpipergpu${nmpipergpu}_bs${bs}_dims${dim0}_${dim1}_${dim2}_${dim3}_gpures${gpures}_iLU0
 
 
 

@@ -10,7 +10,7 @@ set(headers
     include/gpu_api_utils.h
     include/gpu_wrapper.h
     include/superlu_upacked.h
-    include/superlu_dist_config.h
+    ${SuperLU_DIST_BINARY_DIR}/SRC/include/superlu_dist_config.h
     include/superlu_FortranCInterface.h
     include/oneside.h
     # CplusplusFactor/lupanels.hpp

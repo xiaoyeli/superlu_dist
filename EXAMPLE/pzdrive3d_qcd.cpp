@@ -53,6 +53,9 @@ inline double w_time() {
  *
  * With MPICH,  program may be run by typing:
  *    mpiexec -n <np> pztest [-dim='x y z t']
+ *
+ * -solveonly=1 skips the factorization and takes the matrix itself as the
+ * L and U factors (options.SolveOnly), timing the triangular solves only.
  * </pre>
  */
 
@@ -317,6 +320,7 @@ int main(int argc, char *argv[])
     double t0=0;
     int nsolves=10;
     int gpures=-1;
+    int solveonly=0; /* 1: take A as the L and U factors (the commented block below) */
     double min_time = 1e10;
     
     /* ------------------------------------------------------------
@@ -375,6 +379,10 @@ int main(int argc, char *argv[])
             if (gpures != NO && gpures != YES) {
                 ABORT("-gpures= should be 0 or 1");
             }
+        } else if (strncmp("-solveonly=", argv[i], 11) == 0) {
+            if (sscanf(argv[i] + 11, "%d", &solveonly) != 1) {
+                ABORT("-solveonly= should be 0 or 1");
+            }
         } else if (strncmp("-nrhs=", argv[i], 6) == 0) {
             if (sscanf(argv[i] + 6, "%d", &nrhs) != 1) {
                 ABORT("-nrhs= should be, for instance -nrhs=1");
@@ -411,6 +419,12 @@ int main(int argc, char *argv[])
     // options.UserDefineSupernode = YES;
 
 
+  if (solveonly) { /* the block above: no factorization, A is taken as the factors */
+    options.SolveOnly          = YES;
+    options.ILU_level          = 0;
+    options.IterRefine        = NOREFINE;
+    options.UserDefineSupernode = YES;
+  } else {
 //The following options test ILU(0)
     options.SolveOnly          = NO;
     options.IterRefine = NOREFINE; // SLU_DOUBLE
@@ -418,6 +432,7 @@ int main(int argc, char *argv[])
     options.ILU_level = 0;
     options.ReplaceTinyPivot  = YES;
     options.UserDefineSupernode = YES;
+  }
 
 
 
