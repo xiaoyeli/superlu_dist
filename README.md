@@ -150,6 +150,21 @@ You can enable (AMD) GPU with HIP with the following cmake option:
 ```
 -DTPL_ENABLE_HIPLIB=TRUE
 ```
+The GPU triangular solve (`SUPERLU_ACC_SOLVE`) on more than one NVIDIA GPU
+needs NVSHMEM; without it, it stops with "NVSHMEM is needed for multi-GPU
+solve":
+```
+-DTPL_ENABLE_NVSHMEM=ON -DTPL_NVSHMEM_LIBRARIES="..."
+```
+On Perlmutter, see example_scripts/run_cmake_build_perlmutter_gcc_nvshmem_qcd.sh
+and batch_script_mpi_runit_perlmutter_3dsolve_gcc_nvshmem_complex_qcd.sh.
+These run on one node for now (`NVSHMEM_REMOTE_TRANSPORT=none`), and must not
+set `OMP_PLACES` / `OMP_PROC_BIND`, which pin NVSHMEM's proxy thread to the
+core of the main thread.
+
+Each build directory has its own generated `superlu_dist_config.h`, so builds
+with different options (for example with and without NVSHMEM) can be
+configured from one source tree.
 
 Once these needed third-party libraries are in place, the installation
 can be done as follows at the top level directory:
