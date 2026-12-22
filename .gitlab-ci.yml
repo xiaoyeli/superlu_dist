@@ -11,6 +11,9 @@ build:
   script:
     - cd ~/superlu_dist/superlu_dist
     - git pull
+    # Since 13b8fe21 superlu_dist_config.h is generated in the build directory, and CMake
+    # stops if an older configure left a copy in SRC/include, as the image's configure did.
+    - rm -f SRC/include/superlu_dist_config.h
     - cd build
     - make install -j
     - cd ../../
