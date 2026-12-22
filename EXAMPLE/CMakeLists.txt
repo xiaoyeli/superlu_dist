@@ -83,6 +83,11 @@ if(enable_double)
   add_executable(pddrive3d_block_diag ${DEXM3D_BD})
   target_link_libraries(pddrive3d_block_diag ${all_link_libs})
   install(TARGETS pddrive3d_block_diag RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(DEXM3DQCD pddrive3d_qcd.cpp)
+  add_executable(pddrive3d_qcd ${DEXM3DQCD})
+  target_link_libraries(pddrive3d_qcd ${all_link_libs})
+  install(TARGETS pddrive3d_qcd RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
   
   set(DEXM3D1 pddrive3d1.c dcreate_matrix.c dcreate_matrix3d.c)
   add_executable(pddrive3d1 ${DEXM3D1})
@@ -194,6 +199,11 @@ if(enable_single)
   add_executable(psdrive3d_block_diag ${DEXM3D_BD})
   target_link_libraries(psdrive3d_block_diag ${all_link_libs})
   install(TARGETS psdrive3d_block_diag RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
+
+  set(SEXM3DQCD psdrive3d_qcd.cpp)
+  add_executable(psdrive3d_qcd ${SEXM3DQCD})
+  target_link_libraries(psdrive3d_qcd ${all_link_libs})
+  install(TARGETS psdrive3d_qcd RUNTIME DESTINATION "${INSTALL_LIB_DIR}/EXAMPLE")
   
   set(SEXM3D_D2 psdrive3d_d2.c screate_matrix.c screate_matrix3d.c)
   add_executable(psdrive3d_d2 ${SEXM3D_D2})

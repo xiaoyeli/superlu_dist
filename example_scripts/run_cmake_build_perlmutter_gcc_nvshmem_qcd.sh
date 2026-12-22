@@ -1,5 +1,7 @@
 #!/bin/bash
-# Build pzdrive3d_qcd and pcdrive3d_qcd with NVSHMEM on Perlmutter (multi-GPU triangular solve).
+# Build the QCD drivers with NVSHMEM on Perlmutter (multi-GPU triangular solve): pzdrive3d_qcd,
+# pcdrive3d_qcd, and pddrive3d_qcd and psdrive3d_qcd, real copies of pzdrive3d_qcd (its test
+# matrix has real values) for comparing the four precisions.
 # Run it in an empty build directory, e.g. mkdir build_nvshmem && cd build_nvshmem && ../example_scripts/<this script>;
 # run with ./batch_script_mpi_runit_perlmutter_3dsolve_gcc_nvshmem_complex_qcd.sh.
 #
@@ -45,4 +47,4 @@ cmake .. \
   -DMPIEXEC_NUMPROC_FLAG=-n \
   -DMPIEXEC_EXECUTABLE=/usr/bin/srun
 
-make -j16 pzdrive3d_qcd pcdrive3d_qcd
+make -j16 pzdrive3d_qcd pcdrive3d_qcd pddrive3d_qcd psdrive3d_qcd
