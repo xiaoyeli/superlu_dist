@@ -262,20 +262,73 @@ sgemv_device_slsum_fmod(
 
 /******************************************************************************/
 /* Several right-hand sides (nrhs > 1, SUPERLU_ACC_SOLVE=1): the dense block
-   products of the solve in 8x8 tiles (8 rows x 8 right-hand sides), one tile
-   per warp at a time, with FP32 FMAs (the tensor-core path of the double
-   precisions is FP64 only).  A lane reads each matrix entry once for 2
-   right-hand sides, and the tiles of a supernode are dealt to all the warps of
-   its thread block, where the per-row loops give each row to one thread that
-   loops over the right-hand sides.  The kernels take this path for
-   gemmflag == 2, which ssolve_gemmflag() sets; one right-hand side,
-   SUPERLU_ACC_SOLVE=2 and HIP keep the other paths.  The thread block size
-   must be a multiple of 32.  Lane (g = lane/4, t = lane%4) computes
-   C[g][2t..2t+1]. */
+   products of the solve in 16x8 tiles (16 rows x 8 right-hand sides), one tile
+   per warp at a time.  On sm_80 and newer a tile is computed on the TF32
+   tensor cores (mma m16n8k8): the A100 has no FP32 tensor-core instruction,
+   and with FP32 FMA tiles the single precision solves took 1.35 to 1.75 times
+   as long as the double precision ones on FP64 tensor-core tiles (8 to 32
+   right-hand sides).  Each single precision value is split exactly into three
+   TF32 values, x = x_hi + x_mid + x_lo, and a*b is the sum of the six products
+   a_hi*b_hi, a_hi*b_mid, a_mid*b_hi, a_mid*b_mid, a_hi*b_lo and a_lo*b_hi,
+   exact to about 2^-32 |a*b|.  The usual two-part split ("3xTF32", three
+   products) is exact only to about 2^-22, and its solves were up to 1.5 times
+   less accurate than with FP32 FMAs; with six products they are as accurate.
+   The tensor core rounds its FP32 sums toward zero, so the products of a
+   k-step are summed in fresh accumulators and the k-steps by FP32 adds, which
+   round to nearest.  Without TF32 tensor cores (an older NVIDIA architecture,
+   or -DSLU_SOLVE_NO_DMMA) the same tiles are computed with FP32 FMAs.  The
+   tiles of a supernode are dealt to all the warps of its thread block, where
+   the per-row loops give each row to one thread that loops over the right-hand
+   sides.  The kernels take this path for gemmflag == 2, which
+   ssolve_gemmflag() sets; one right-hand side, SUPERLU_ACC_SOLVE=2 and HIP
+   keep the other paths.  The thread block size must be a multiple of 32.  Lane
+   fragments (g = lane/4, t = lane%4): A rows g and g+8, columns t and t+4 of a
+   k-step of 8; B rows t and t+4, column g; C rows g and g+8, columns 2t and
+   2t+1. */
 /******************************************************************************/
-/* One 8x8 tile of C = A * B, rows r0..r0+7 and columns c0..c0+7, rows >= M and
-   columns >= N zero.  A is M x K, column major (lda); B(k,j) = B[kb + j*ldb]
-   with kb = k, or gat[k] - rel when gat != NULL.  c[u] = C[g][2t+u]. */
+/* -DSLU_SOLVE_NO_DMMA: the FMA tiles on any architecture (for testing) */
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && !defined(__HIP_PLATFORM_AMD__) && !defined(SLU_SOLVE_NO_DMMA)
+#define SLU_SOLVE_TF32 1
+/* x = hi + mid + lo exactly, each a TF32 value (10-bit mantissa): hi and mid
+   rounded to nearest, ties away from zero; integer and FP32 operations only,
+   no conversion instruction */
+static __device__ __forceinline__ void s_tf32_split(float x, unsigned &hi, unsigned &mi, unsigned &lo)
+{
+    hi = (__float_as_uint(x) + 0x1000u) & 0xffffe000u;
+    const float r = x - __uint_as_float(hi);           /* exact */
+    mi = (__float_as_uint(r) + 0x1000u) & 0xffffe000u;
+    lo = __float_as_uint(r - __uint_as_float(mi));     /* exact, and a TF32 value */
+}
+/* D += A * B, one m16n8k8 TF32 product with FP32 accumulation */
+static __device__ __forceinline__ void s_mma_tf32(float *d, const unsigned *a, const unsigned *b)
+{
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+}
+/* D += A * B with the products exact to about 2^-32: big += A_hi*B_hi and
+   corr += A_mid*B_mid + A_hi*B_lo + A_lo*B_hi + A_hi*B_mid + A_mid*B_hi, the
+   small terms first.  The tensor core rounds its FP32 sums toward zero, so the
+   caller gives each k-step fresh zero accumulators and adds them to its
+   running sums with FP32 adds (to nearest). */
+static __device__ __forceinline__ void s_mma_6xtf32(float *big, float *corr,
+        const unsigned *ah, const unsigned *am, const unsigned *al,
+        const unsigned *bh, const unsigned *bm, const unsigned *bl)
+{
+    s_mma_tf32(corr, am, bm);
+    s_mma_tf32(corr, ah, bl);
+    s_mma_tf32(corr, al, bh);
+    s_mma_tf32(corr, ah, bm);
+    s_mma_tf32(corr, am, bh);
+    s_mma_tf32(big, ah, bh);
+}
+#endif
+
+/* One 16x8 tile of C = A * B, rows r0..r0+15 and columns c0..c0+7, rows >= M
+   and columns >= N zero.  A is M x K, column major (lda); B(k,j) = B[kb + j*ldb]
+   with kb = k, or gat[k] - rel when gat != NULL.  Every lane of the warp calls
+   it with the same arguments; c[2*h + u] = C[g + 8*h][2t + u], h, u = 0, 1. */
 static __device__ __forceinline__
 void s_tile_gemm(int M, int N, int K, int r0, int c0,
                  const float *A, int lda,
@@ -284,18 +337,64 @@ void s_tile_gemm(int M, int N, int K, int r0, int c0,
 {
     const int lane = (threadIdx_x + threadIdx_y * blockDim_x) & 31;
     const int g = lane >> 2, t = lane & 3;
-    const int row = r0 + g;
-    const int j0 = c0 + 2 * t, j1 = j0 + 1;
-    float s0 = 0.f, s1 = 0.f;
-    if (row < M) {
-        for (int k = 0; k < K; ++k) {
-            const float a = A[(size_t) k * lda + row];
-            const int_t kb = gat ? gat[k] - rel : k;
-            if (j0 < N) s0 += a * B[kb + (size_t) j0 * ldb];
-            if (j1 < N) s1 += a * B[kb + (size_t) j1 * ldb];
+    const int ra = r0 + g, rb = ra + 8;
+#ifdef SLU_SOLVE_TF32
+    __syncwarp();                                      /* mma.sync needs the whole warp */
+    const int col = c0 + g;
+    const int aok = ra < M, bok = rb < M, cok = col < N;
+    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    /* 4 k-steps of 8 at a time, their loads issued before their products */
+    for (int k0 = 0; k0 < K; k0 += 32) {
+        float a[4][4], b[4][2];
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+#pragma unroll
+            for (int s = 0; s < 2; ++s) {              /* columns t and t+4 of the step */
+                const int k = k0 + 8 * q + t + 4 * s;
+                float x0 = 0.f, x1 = 0.f, y = 0.f;
+                if (k < K) {
+                    if (aok) x0 = A[(size_t) k * lda + ra];
+                    if (bok) x1 = A[(size_t) k * lda + rb];
+                    if (cok) y = B[(gat ? gat[k] - rel : k) + (size_t) col * ldb];
+                }
+                a[q][2 * s] = x0; a[q][2 * s + 1] = x1; b[q][s] = y;
+            }
+        }
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            if (k0 + 8 * q < K) {                      /* the same in every lane */
+                unsigned ah[4], am[4], al[4], bh[2], bm[2], bl[2];
+#pragma unroll
+                for (int e = 0; e < 4; ++e) s_tf32_split(a[q][e], ah[e], am[e], al[e]);
+#pragma unroll
+                for (int e = 0; e < 2; ++e) s_tf32_split(b[q][e], bh[e], bm[e], bl[e]);
+                float big[4] = {0.f, 0.f, 0.f, 0.f}, corr[4] = {0.f, 0.f, 0.f, 0.f};
+                s_mma_6xtf32(big, corr, ah, am, al, bh, bm, bl);
+#pragma unroll
+                for (int e = 0; e < 4; ++e) acc[e] += big[e] + corr[e];
+            }
         }
     }
-    c[0] = s0; c[1] = s1;
+#pragma unroll
+    for (int e = 0; e < 4; ++e) c[e] = acc[e];
+#else
+    const int j0 = c0 + 2 * t, j1 = j0 + 1;
+    float s[4] = {0.f, 0.f, 0.f, 0.f};
+    for (int k = 0; k < K; ++k) {
+        const int_t kb = gat ? gat[k] - rel : k;
+        const float b0 = (j0 < N) ? B[kb + (size_t) j0 * ldb] : 0.f;
+        const float b1 = (j1 < N) ? B[kb + (size_t) j1 * ldb] : 0.f;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            if ((h ? rb : ra) < M) {
+                const float a = A[(size_t) k * lda + (h ? rb : ra)];
+                s[2 * h] += a * b0; s[2 * h + 1] += a * b1;
+            }
+        }
+    }
+#pragma unroll
+    for (int e = 0; e < 4; ++e) c[e] = s[e];
+#endif
 }
 
 /* x_k <- Inv * x_k for the n x n inverse of a diagonal block (column major) and
@@ -307,14 +406,17 @@ static __device__ void s_tile_diag_inv(int n, int nrhs, const float *Inv,
     const int tid = threadIdx_x + threadIdx_y * blockDim_x;
     const int bs = blockDim_x * blockDim_y, warp = tid >> 5, nwarps = bs >> 5;
     const int g = (tid & 31) >> 2, t = tid & 3;
-    const int ct = (nrhs + 7) >> 3, ntiles = ((n + 7) >> 3) * ct;
+    const int ct = (nrhs + 7) >> 3, ntiles = ((n + 15) >> 4) * ct;
     for (int tile = warp; tile < ntiles; tile += nwarps) {
-        const int r0 = (tile / ct) * 8, c0 = (tile % ct) * 8, row = r0 + g;
-        float c[2];
+        const int r0 = (tile / ct) * 16, c0 = (tile % ct) * 8;
+        float c[4];
         s_tile_gemm(n, nrhs, n, r0, c0, Inv, n, xk, n, NULL, 0, c);
-        for (int u = 0; u < 2; ++u) {
-            const int j = c0 + 2 * t + u;
-            if (row < n && j < nrhs) tmp[row + j * n] = c[u];
+        for (int h = 0; h < 2; ++h) {
+            const int row = r0 + g + 8 * h;
+            for (int u = 0; u < 2; ++u) {
+                const int j = c0 + 2 * t + u;
+                if (row < n && j < nrhs) tmp[row + j * n] = c[2 * h + u];
+            }
         }
     }
     __syncthreads();
@@ -335,29 +437,39 @@ static __device__ void s_tile_lsum_fmod(int m, int knsupc, int nrhs,
     const int tid = threadIdx_x + threadIdx_y * blockDim_x;
     const int bs = blockDim_x * blockDim_y, warp = tid >> 5, nwarps = bs >> 5;
     const int g = (tid & 31) >> 2, t = tid & 3;
-    const int ct = (nrhs + 7) >> 3, rt = (m + 7) >> 3;
-    int_t lb = 0, nbrow = 0, lptr1 = lloc[idx_i];    /* block of this lane's row */
-    int_t il = 0, irow = 0, iknsupc = 0;
+    const int ct = (nrhs + 7) >> 3, rt = (m + 15) >> 4;
+    /* the L block of each of this lane's two rows (g and g+8 of a tile) */
+    int_t lb[2] = {0, 0}, nbrow[2] = {0, 0}, lptr1[2] = {lloc[idx_i], lloc[idx_i]};
+    int_t il[2] = {0, 0}, irow[2] = {0, 0}, iknsupc[2] = {0, 0};
     for (int r = warp; r < rt; r += nwarps) {          /* rows increase */
-        const int row = r * 8 + g;
-        if (row < m) {
-            while (nbrow + lsub[lptr1 + 1] <= row) {
-                nbrow += lsub[lptr1 + 1];
-                ++lb;
-                lptr1 = lloc[lb + idx_i];
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int row = r * 16 + g + 8 * h;
+            if (row < m) {
+                while (nbrow[h] + lsub[lptr1[h] + 1] <= row) {
+                    nbrow[h] += lsub[lptr1[h] + 1];
+                    ++lb[h];
+                    lptr1[h] = lloc[lb[h] + idx_i];
+                }
+                const int_t ik = lsub[lptr1[h]];        /* global block row */
+                const int_t lk = LBi(ik, grid);
+                iknsupc[h] = SuperSize(ik);
+                il[h] = LSUM_BLK(lk);
+                irow[h] = lsub[lptr1[h] + 2 + row - nbrow[h]] - xsup[ik];
             }
-            const int_t ik = lsub[lptr1];               /* global block row */
-            const int_t lk = LBi(ik, grid);
-            iknsupc = SuperSize(ik);
-            il = LSUM_BLK(lk);
-            irow = lsub[lptr1 + 2 + row - nbrow] - xsup[ik];
         }
         for (int cc = 0; cc < ct; ++cc) {
-            float c[2];
-            s_tile_gemm(m, nrhs, knsupc, r * 8, cc * 8, lval, nsupr, xk, knsupc, NULL, 0, c);
-            for (int u = 0; u < 2; ++u) {
-                const int j = cc * 8 + 2 * t + u;
-                if (row < m && j < nrhs) s_atomicAdd(&lsum[il + irow + j * iknsupc], -c[u]);
+            float c[4];
+            s_tile_gemm(m, nrhs, knsupc, r * 16, cc * 8, lval, nsupr, xk, knsupc, NULL, 0, c);
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int row = r * 16 + g + 8 * h;
+                for (int u = 0; u < 2; ++u) {
+                    const int j = cc * 8 + 2 * t + u;
+                    if (row < m && j < nrhs) {
+                        atomicAdd(&lsum[il[h] + irow[h] + j * iknsupc[h]], -c[2 * h + u]);
+                    }
+                }
             }
         }
     }
@@ -366,8 +478,8 @@ static __device__ void s_tile_lsum_fmod(int m, int knsupc, int nrhs,
 /* lsum -= U(:,k) * x_k block by block: U block ub (block row lloc[ub], local)
    has iknsupc rows (lusup + lloc[2*nub+ub], ld iknsupc) and ncol columns,
    column l multiplying row usub[lptr+l] - rel of x_k (ld knsupc), lptr =
-   lloc[nub+ub] + 2; the columns are in increasing order (psconvertU).  The
-   tiles of all blocks are dealt to the warps in turn.  All threads; no sync. */
+   lloc[nub+ub] + 2; the columns are in increasing order (psconvertU).  The tiles
+   of all blocks are dealt to the warps in turn.  All threads; no sync. */
 static __device__ void s_tile_lsum_bmod(int nub, int knsupc, int nrhs,
         const float *lusup, const float *xk, float *lsum,
         const int_t *usub, const int_t *lloc, int_t rel,
@@ -385,17 +497,23 @@ static __device__ void s_tile_lsum_bmod(int nub, int knsupc, int nrhs,
         const int_t luptr = lloc[2 * nub + ub], lptr1 = lloc[nub + ub];
         const int ncol = usub[lptr1 + 1];
         const int_t il = LSUM_BLK(ik);
-        const int ntiles = ((iknsupc + 7) >> 3) * ct;
+        const int ntiles = ((iknsupc + 15) >> 4) * ct;
         /* the columns are in increasing order: all knsupc of them, no gather */
         const int_t *gat = (ncol == knsupc) ? NULL : &usub[lptr1 + 2];
         for (int tile = (warp - base % nwarps + nwarps) % nwarps; tile < ntiles; tile += nwarps) {
-            const int r0 = (tile / ct) * 8, c0 = (tile % ct) * 8, row = r0 + g;
-            float c[2];
+            const int r0 = (tile / ct) * 16, c0 = (tile % ct) * 8;
+            float c[4];
             s_tile_gemm(iknsupc, nrhs, ncol, r0, c0, &lusup[luptr], iknsupc,
                         xk, knsupc, gat, rel, c);
-            for (int u = 0; u < 2; ++u) {
-                const int j = c0 + 2 * t + u;
-                if (row < iknsupc && j < nrhs) s_atomicAdd(&lsum[il + row + j * iknsupc], -c[u]);
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int row = r0 + g + 8 * h;
+                for (int u = 0; u < 2; ++u) {
+                    const int j = c0 + 2 * t + u;
+                    if (row < iknsupc && j < nrhs) {
+                        atomicAdd(&lsum[il + row + j * iknsupc], -c[2 * h + u]);
+                    }
+                }
             }
         }
         base += ntiles;
@@ -3297,9 +3415,9 @@ __global__ void slsum_fmod_inv_gpu_1rhs_warp
 
 
 /* gemmflag of the solve kernels: 1 = SUPERLU_ACC_SOLVE=2 (gemm_device_* tiles,
-   several right-hand sides); 2 = several right-hand sides on the 8x8 FMA
-   tiles of s_tile_gemm; 0 = the per-row loops.  SLU_SOLVE_TC=0 turns the
-   8x8 tiles off. */
+   several right-hand sides); 2 = several right-hand sides on the 16x8
+   tiles of s_tile_gemm (TF32 tensor cores from sm_80); 0 = the per-row
+   loops.  SLU_SOLVE_TC=0 turns the tiles off. */
 int ssolve_gemmflag(int nrhs)
 {
     if ( get_acc_solve() == 2 ) return 1;
